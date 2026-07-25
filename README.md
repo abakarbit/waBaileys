@@ -1,6 +1,6 @@
 # waBaileys — WhatsApp Baileys Alert Bot
 
-> **waBaileys** adalah WhatsApp gateway / bot berbasis Node.js menggunakan library [Baileys](https://github.com/WhiskeySockets/Baileys). Mendukung **QR Code** dan **Pairing Code** untuk koneksi multi-device, REST API untuk mengirim pesan (teks/gambar/dokumen), webhook untuk notifikasi pesan masuk, serta dashboard real-time.
+> **waBaileys** adalah WhatsApp gateway / bot berbasis Node.js menggunakan library [Baileys](https://github.com/WhiskeySockets/Baileys). Mendukung **QR Code** dan **Pairing Code** untuk koneksi multi-device, REST API untuk mengirim pesan (teks/gambar/dokumen), webhook untuk notifikasi pesan masuk, chat web real-time, serta dashboard real-time dengan dark mode.
 
 ---
 
@@ -22,28 +22,63 @@
 
 ---
 
+## Arsitektur
+
+```
+┌──────────────────────────────────────────────────┐
+│  Frontend                                        │
+│  dashboard.html + login.html                     │
+│  Pure HTML/CSS/JS — no framework                 │
+│  Dark mode support via CSS custom properties     │
+│  Live updates via SSE (Server-Sent Events)       │
+├──────────────────────────────────────────────────┤
+│  Backend (index.js)                              │
+│  Express + Baileys WhatsApp library              │
+│  Session management in-memory (Map)              │
+│  Message store in-memory (Array)                 │
+│  SSE streams: logs, pairing, chat                │
+├──────────────────────────────────────────────────┤
+│  Storage                                         │
+│  WhatsApp auth:  AUTH_DIR/{phone}/creds.json     │
+│  No database required — all state in-memory      │
+├──────────────────────────────────────────────────┤
+│  Auth                                            │
+│  Dashboard: username + password → session token  │
+│  API: Bearer token, X-API-Key, atau ?token=      │
+└──────────────────────────────────────────────────┘
+```
+
+---
 
 ### Fitur Utama
 
 | Fitur | Status |
 |-------|--------|
-| Pairing via **QR Code** | [OK] |
-| Pairing via **8-digit Code** | [OK] |
-| Kirim pesan **personal** (teks) | [OK] |
-| Kirim **gambar** ke personal/grup | [OK] |
-| Kirim **dokumen** ke personal/grup | [OK] |
-| Kirim pesan **grup** | [OK] |
-| **Multi-session** (banyak nomor) | [OK] |
-| **Dashboard real-time** (SSE) | [OK] |
-| **Login page** (username + password) | [OK] |
-| **User profile & settings** | [OK] |
-| **Auto-reconnect** (exponential backoff) | [OK] |
-| **Cek nomor WhatsApp** | [OK] |
-| **Webhook** pesan masuk & event koneksi | [OK] |
-| **REST API** dengan autentikasi | [OK] |
-| **Rate limiter** | [OK] |
-| **Security headers & CORS** | [OK] |
-| **Docker support** | [OK] |
+| Pairing via **QR Code** | ✅ |
+| Pairing via **8-digit Code** | ✅ |
+| Kirim pesan **personal** (teks) | ✅ |
+| Kirim **gambar** ke personal/grup | ✅ |
+| Kirim **dokumen** ke personal/grup | ✅ |
+| Kirim pesan **grup** | ✅ |
+| **Multi-session** (banyak nomor) | ✅ |
+| **Dashboard real-time** (SSE) | ✅ |
+| **Dark Mode** (toggle + persist) | ✅ |
+| **Login page** (username + password) | ✅ |
+| **User profile & settings** | ✅ |
+| **Auto-reconnect** (exponential backoff) | ✅ |
+| **Cek nomor WhatsApp** | ✅ |
+| **Webhook** pesan masuk & event koneksi | ✅ |
+| **Webhook Event List** (dashboard) | ✅ |
+| **Webhook Retry** (kirim ulang gagal) | ✅ |
+| **Web Chat** real-time (sidebar + search) | ✅ |
+| **Mulai Chat Baru** (validasi nomor) | ✅ |
+| **Unread Badge** percakapan | ✅ |
+| **Hapus Percakapan** | ✅ |
+| **REST API** dengan autentikasi | ✅ |
+| **Rate limiter** | ✅ |
+| **Security headers & CORS** | ✅ |
+| **Keyboard shortcuts** (Escape, Ctrl+Enter) | ✅ |
+| **Docker support** | ✅ |
 
 ---
 
@@ -67,7 +102,7 @@
 cd /path/project
 # Pastikan struktur:
 # ├── Dockerfile
-# ├── docker-compose.yml (rename dari docker-compose.yml_example)
+# ├── docker-compose.yml
 # ├── index.js
 # ├── dashboard.html
 # ├── login.html
@@ -75,20 +110,14 @@ cd /path/project
 # └── .env
 ```
 
-### 2. Siapkan Docker Compose
-
-```bash
-cp docker-compose.yml_example docker-compose.yml
-```
-
-### 3. Konfigurasi .env
+### 2. Konfigurasi .env
 
 ```bash
 cp .env.example .env
 # Edit .env — isi API_KEY dan DEFAULT_PASSWORD
 ```
 
-### 4. Build & Jalankan
+### 3. Build & Jalankan
 
 ```bash
 docker compose up -d --build
@@ -143,19 +172,19 @@ Server berjalan di `http://localhost:3000`.
 
 | Variable | Default | Wajib | Deskripsi |
 |----------|---------|-------|-----------|
-| `API_KEY` | `''` | [OK] | String acak untuk autentikasi API. Server refuse start jika kosong |
-| `REQUIRE_API_KEY` | `true` | [X] | Set `false` untuk development ([!] tidak aman) |
-| `DEFAULT_USERNAME` | `admin` | [X] | Username untuk login dashboard |
-| `DEFAULT_PASSWORD` | `''` | [OK] | Password login dashboard. Jika kosong, fallback ke `API_KEY` |
-| `DISPLAY_NAME` | `WhatsApp Bot` | [X] | Nama tampilan default (bisa diubah dari menu Settings) |
-| `PORT` | `3000` | [X] | Port server HTTP |
-| `LOG_LEVEL` | `info` | [X] | Level logging: `info`, `debug`, `warn`, `error` |
-| `AUTH_DIR` | `/app/auth_info` | [X] | Direktori penyimpanan session auth |
-| `CORS_ORIGIN` | `*` | [X] | Origin CORS. `*` untuk semua, atau domain spesifik (pisahkan dengan koma untuk multiple) |
-| `TRUST_PROXY` | `''` | [X] | Jumlah hop trust proxy (jika di belakang reverse proxy) |
-| `WEBHOOK_URL` | `''` | [X] | URL endpoint POST untuk webhook notifikasi (pesan masuk & event koneksi) |
-| `WEBHOOK_SECRET` | `''` | [X] | Secret untuk HMAC-SHA256 signature webhook (`X-Webhook-Signature` header) |
-| `TZ` | — | [X] | Timezone container (contoh: `Asia/Jakarta`) |
+| `API_KEY` | `''` | ✅ | String acak untuk autentikasi API. Server refuse start jika kosong |
+| `REQUIRE_API_KEY` | `true` | ❌ | Set `false` untuk development (⚠️ tidak aman) |
+| `DEFAULT_USERNAME` | `admin` | ❌ | Username untuk login dashboard |
+| `DEFAULT_PASSWORD` | `''` | ✅ | Password login dashboard. Jika kosong, fallback ke `API_KEY` |
+| `DISPLAY_NAME` | `WhatsApp Bot` | ❌ | Nama tampilan default (bisa diubah dari menu Settings) |
+| `PORT` | `3000` | ❌ | Port server HTTP |
+| `LOG_LEVEL` | `info` | ❌ | Level logging: `info`, `debug`, `warn`, `error` |
+| `AUTH_DIR` | `/app/auth_info` | ❌ | Direktori penyimpanan session auth |
+| `CORS_ORIGIN` | `*` | ❌ | Origin CORS. `*` untuk semua, atau domain spesifik (pisahkan dengan koma untuk multiple) |
+| `TRUST_PROXY` | `''` | ❌ | Jumlah hop trust proxy (jika di belakang reverse proxy) |
+| `WEBHOOK_URL` | `''` | ❌ | URL endpoint POST untuk webhook notifikasi (pesan masuk & event koneksi) |
+| `WEBHOOK_SECRET` | `''` | ❌ | Secret untuk HMAC-SHA256 signature webhook (`X-Webhook-Signature` header) |
+| `TZ` | — | ❌ | Timezone container (contoh: `Asia/Jakarta`) |
 
 ---
 
@@ -169,25 +198,61 @@ Server berjalan di `http://localhost:3000`.
 
 ### Summary Endpoints
 
+#### Auth & User
 | Method | Endpoint | Auth | Rate Limit | Fungsi |
 |--------|----------|------|------------|--------|
-| `GET` | `/health` | [X] | — | Health check |
-| `GET` | `/login` | [X] | — | Halaman login dashboard |
-| `GET` | `/dashboard` | [X] | — | Halaman dashboard |
-| `GET` | `/` | [X] | — | Redirect ke `/login` |
-| `POST` | `/api/login` | [X] | — | Login (username + password) → session token |
-| `GET` | `/api/me` | [OK] | — | Info user saat ini |
-| `PUT` | `/api/me` | [OK] | — | Ubah display name |
-| `POST` | `/api/logout` | [OK] | — | Hapus session |
-| `GET` | `/api/sessions` | [OK] | — | Daftar semua session WhatsApp |
-| `POST` | `/api/pair` | [OK] | 5/60s | Pairing nomor baru (QR / code) |
-| `DELETE` | `/api/sessions/:phone` | [OK] | — | Hapus session + file auth |
-| `POST` | `/api/send` | [OK] | 30/60s | Kirim pesan personal (teks/gambar/dokumen) |
-| `POST` | `/api/send-group` | [OK] | 30/60s | Kirim pesan grup (teks/gambar/dokumen) |
-| `POST` | `/api/check-number` | [OK] | 10/60s | Cek apakah nomor terdaftar di WhatsApp |
-| `GET` | `/api/pairing-status/:phone` | [OK] | — | Cek status & kode pairing suatu nomor |
-| `GET` | `/api/logs` | [OK] | — | SSE stream log server |
-| `GET` | `/api/pairing-stream` | [OK] | — | SSE stream event pairing |
+| `POST` | `/api/login` | ❌ | — | Login (username + password) → session token |
+| `GET` | `/api/me` | ✅ | — | Info user saat ini |
+| `PUT` | `/api/me` | ✅ | — | Ubah display name |
+| `POST` | `/api/logout` | ✅ | — | Hapus session |
+
+#### Session Management
+| Method | Endpoint | Auth | Rate Limit | Fungsi |
+|--------|----------|------|------------|--------|
+| `GET` | `/api/sessions` | ✅ | — | Daftar semua session WhatsApp |
+| `POST` | `/api/pair` | ✅ | 5/60s | Pairing nomor baru (QR / code) |
+| `DELETE` | `/api/sessions/:phone` | ✅ | — | Hapus session + file auth |
+| `GET` | `/api/pairing-status/:phone` | ✅ | — | Cek status & kode pairing suatu nomor |
+
+#### Messaging
+| Method | Endpoint | Auth | Rate Limit | Fungsi |
+|--------|----------|------|------------|--------|
+| `POST` | `/api/send` | ✅ | 30/60s | Kirim pesan personal (teks/gambar/dokumen) |
+| `POST` | `/api/send-group` | ✅ | 30/60s | Kirim pesan grup (teks/gambar/dokumen) |
+| `POST` | `/api/check-number` | ✅ | 10/60s | Cek apakah nomor terdaftar di WhatsApp |
+
+#### Webhook
+| Method | Endpoint | Auth | Rate Limit | Fungsi |
+|--------|----------|------|------------|--------|
+| `GET` | `/api/webhook-config` | ✅ | — | Baca konfigurasi webhook |
+| `PUT` | `/api/webhook-config` | ✅ | — | Simpan webhook URL & secret (runtime, tanpa restart) |
+| `POST` | `/api/webhook-config/reset` | ✅ | — | Reset webhook config ke default env |
+| `GET` | `/api/webhook-events` | ✅ | — | Daftar event webhook yang didukung |
+| `POST` | `/api/webhook-test` | ✅ | — | Kirim test event ke URL webhook |
+| `GET` | `/api/webhook-log` | ✅ | — | Log pengiriman webhook (100 entry terakhir) |
+| `POST` | `/api/webhook-retry` | ✅ | — | Kirim ulang delivery webhook yang gagal |
+
+#### Web Chat
+| Method | Endpoint | Auth | Rate Limit | Fungsi |
+|--------|----------|------|------------|--------|
+| `GET` | `/api/chat/conversations/:phone` | ✅ | — | Daftar percakapan per session |
+| `GET` | `/api/chat/messages/:phone` | ✅ | — | Riwayat pesan per kontak |
+| `POST` | `/api/chat/new` | ✅ | 10/60s | Validasi nomor + mulai percakapan baru |
+| `DELETE` | `/api/chat/conversations/:phone/:jid` | ✅ | — | Hapus semua pesan dalam percakapan |
+
+#### Streaming (SSE)
+| Method | Endpoint | Auth | Rate Limit | Fungsi |
+|--------|----------|------|------------|--------|
+| `GET` | `/api/logs` | ✅ | — | SSE stream log server real-time |
+| `GET` | `/api/pairing-stream` | ✅ | — | SSE stream event pairing |
+| `GET` | `/api/chat/stream` | ✅ | — | SSE stream pesan chat real-time |
+
+#### Lainnya
+| Method | Endpoint | Auth | Rate Limit | Fungsi |
+|--------|----------|------|------------|--------|
+| `GET` | `/health` | ❌ | — | Health check server |
+| `GET` | `/login` | ❌ | — | Halaman login dashboard |
+| `GET` | `/dashboard` | ❌ | — | Halaman dashboard (redirect dari `/`) |
 
 ---
 
@@ -568,6 +633,19 @@ data: {"phone":"628xxx","status":"removed"}
 
 > Berguna untuk update UI pairing secara real-time tanpa polling.
 
+### SSE Stream: Chat Real-time
+
+```http
+GET /api/chat/stream?token=<API_KEY>
+```
+
+Event stream:
+```
+data: {"phone":"628xxx","jid":"628xxx@s.whatsapp.net","fromMe":false,"text":"Halo","msgType":"conversation","timestamp":1712345678}
+```
+
+> Digunakan oleh dashboard untuk update percakapan tanpa refresh. Setiap pesan baru masuk akan langsung muncul di sidebar chat.
+
 ---
 
 ## Kirim Media (Gambar / Dokumen)
@@ -635,11 +713,11 @@ Parameter media:
 
 | Parameter | Tipe | Wajib | Deskripsi |
 |-----------|------|-------|-----------|
-| `type` | string | [OK] | `"image"` atau `"document"`. Jika tidak diisi, default `"text"` |
-| `image` / `imageUrl` | string | [OK]* | Data base64 atau URL gambar |
-| `document` / `documentUrl` | string | [OK]* | Data base64 atau URL dokumen |
-| `fileName` | string | [X] | Nama file (khusus dokumen) |
-| `mimetype` | string | [X] | MIME type (khusus dokumen, default `application/octet-stream`) |
+| `type` | string | ✅ | `"image"` atau `"document"`. Jika tidak diisi, default `"text"` |
+| `image` / `imageUrl` | string | ✅* | Data base64 atau URL gambar |
+| `document` / `documentUrl` | string | ✅* | Data base64 atau URL dokumen |
+| `fileName` | string | ❌ | Nama file (khusus dokumen) |
+| `mimetype` | string | ❌ | MIME type (khusus dokumen, default `application/octet-stream`) |
 
 \* Wajib diisi sesuai `type`.
 
@@ -655,7 +733,7 @@ User           Dashboard          Server              WhatsApp
  │ Buka dashboard │                  │                    │
  │ Pilih "QR"     │                  │                    │
  │ Isi nomor      │                  │                    │
- │ (auto-trigger) │ POST /api/pair   │                    │
+ │ Klik Mulai QR  │ POST /api/pair   │                    │
  │──────────────> │ method=qr        │                    │
  │                │─────────────────>│                    │
  │                │                  │ Start session      │
@@ -667,7 +745,7 @@ User           Dashboard          Server              WhatsApp
  │                │                  │                    │
  │                │ SSE: paired      │ Connection open    │
  │                │<─────────────────│                    │
- │ [OK] Terhubung │                  │                    │
+ │ ✅ Terhubung   │                  │                    │
 ```
 
 ### Pairing Code
@@ -678,7 +756,7 @@ User           Dashboard          Server              WhatsApp
  │ Buka dashboard │                  │                    │
  │ Pilih "Code"   │                  │                    │
  │ Isi nomor      │                  │                    │
- │ Klik "Mulai"   │ POST /api/pair   │                    │
+ │ Klik Mulai     │ POST /api/pair   │                    │
  │──────────────> │ method=code      │                    │
  │                │─────────────────>│                    │
  │                │ 8-digit code     │ requestPairing()   │
@@ -689,7 +767,7 @@ User           Dashboard          Server              WhatsApp
  │                │                  │                    │
  │                │ SSE: paired      │ Connection open    │
  │                │<─────────────────│                    │
- │ [OK] Terhubung │                  │                    │
+ │ ✅ Terhubung   │                  │                    │
 ```
 
 ---
@@ -738,6 +816,15 @@ curl -X POST http://localhost:3000/api/send \
 
 waBaileys dapat mengirim notifikasi **pesan masuk** dan **event koneksi** ke URL yang Anda tentukan.
 
+### Event yang Didukung
+
+| Event | Trigger | Data |
+|-------|---------|------|
+| `message.incoming` | Ada pesan baru masuk | `phone`, `jid`, `fromMe`, `text`, `msgType`, `timestamp` |
+| `connection.open` | Session berhasil terhubung | `phone`, `jid` |
+| `connection.close` | Session terputus | `phone`, `statusCode`, `reason`, `willReconnect` |
+| `test` | Test dari dashboard/api | `message` |
+
 ### Konfigurasi
 
 Set `WEBHOOK_URL` dan (opsional) `WEBHOOK_SECRET` di `.env`:
@@ -747,10 +834,20 @@ WEBHOOK_URL=https://hook.example.com/whatsapp
 WEBHOOK_SECRET=rahasia_webhook
 ```
 
+Atau via dashboard (runtime, tanpa restart): buka tab **Webhook**, isi URL & Secret, klik **Simpan Config**. Konfigurasi runtime ini override env.
+
 ### Format Payload
 
-Semua webhook dikirim sebagai `POST` JSON:
+Semua webhook dikirim sebagai `POST` JSON dengan header:
 
+```
+Content-Type: application/json
+X-Webhook-Event: <event_name>
+X-Webhook-Signature: <hmac_sha256>   // hanya jika secret diatur
+User-Agent: waBaileys/1.0
+```
+
+Payload:
 ```json
 {
   "event": "message.incoming",
@@ -768,10 +865,13 @@ Terjadi saat ada pesan masuk ke nomor bot.
   "event": "message.incoming",
   "data": {
     "phone": "6281234567890",
-    "from": "6289876543210@s.whatsapp.net",
+    "jid": "6289876543210@s.whatsapp.net",
     "fromMe": false,
     "text": "Halo, ini pesan masuk",
-    "type": "conversation"
+    "msgType": "conversation",
+    "id": "ABEGYk80m2p7...",
+    "timestamp": 1712345678,
+    "pushName": "John Doe"
   },
   "time": 1712345678000
 }
@@ -785,7 +885,8 @@ Terjadi saat session berhasil terhubung ke WhatsApp.
 {
   "event": "connection.open",
   "data": {
-    "phone": "6281234567890"
+    "phone": "6281234567890",
+    "jid": "6281234567890@s.whatsapp.net"
   },
   "time": 1712345678000
 }
@@ -800,7 +901,8 @@ Terjadi saat session terputus.
   "event": "connection.close",
   "data": {
     "phone": "6281234567890",
-    "reason": "replaced",
+    "statusCode": 401,
+    "reason": "Stream Errored (unknown code)",
     "willReconnect": true
   },
   "time": 1712345678000
@@ -812,10 +914,49 @@ Terjadi saat session terputus.
 Jika `WEBHOOK_SECRET` dikonfigurasi, setiap request webhook akan menyertakan header:
 
 ```
-X-Webhook-Signature: sha256=HMAC_SHA256(payload, WEBHOOK_SECRET)
+X-Webhook-Signature: <HMAC_SHA256(payload, WEBHOOK_SECRET)>
 ```
 
 Verifikasi signature di endpoint Anda untuk memastikan payload benar-benar dari waBaileys.
+
+**Contoh verifikasi (Python):**
+```python
+import hmac, hashlib, json
+
+secret = b'rahasia_webhook'
+payload = request.body  # raw bytes
+signature = request.headers['X-Webhook-Signature']
+expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+if not hmac.compare_digest(signature, expected):
+    raise Exception('Signature mismatch')
+```
+
+### Retry Delivery Gagal
+
+Dari dashboard tab **Webhook**, setiap entry log yang gagal (status ✗) memiliki tombol **⟳** (retry). Klik untuk mengirim ulang event tersebut ke URL webhook. Tersedia juga via API:
+
+```http
+POST /api/webhook-retry
+Authorization: Bearer <API_KEY>
+Content-Type: application/json
+
+{
+  "index": 0
+}
+```
+
+> `index` adalah posisi entry di log (0 = terbaru). Cek log via `GET /api/webhook-log` untuk melihat indeks.
+
+### Reset Config
+
+Kembalikan webhook config ke nilai dari `.env`:
+
+```http
+POST /api/webhook-config/reset
+Authorization: Bearer <API_KEY>
+```
+
+Atau klik tombol **Reset** di dashboard tab Webhook.
 
 ---
 
@@ -823,16 +964,44 @@ Verifikasi signature di endpoint Anda untuk memastikan payload benar-benar dari 
 
 Dashboard tersedia di `GET /dashboard` (redirect dari `/`).
 
-### Fitur Dashboard:
-- **Stat cards**: Connected / Disconnected / Total session
-- **Tabel Sessions**: Nomor, status, pairing code, JID, tombol hapus
-- **Pair Modal**: Pilih metode QR atau Pairing Code (auto-trigger QR saat nomor diketik)
-- **Kirim Pesan**: Form kirim ke personal atau grup (teks, gambar, dokumen)
-- **Activity Log**: Streaming real-time via SSE
-- **Settings**: Ubah display name
-- **Auto-refresh**: Session di-refresh tiap 3 detik
+### Fitur Dashboard
+
+| Tab | Fitur |
+|-----|-------|
+| **Dashboard** | Stat cards (Connected/Disconnected/Total), Tabel Sessions, Pair Modal (QR + Code), Kirim Pesan (personal/grup), Activity Log (SSE real-time) |
+| **Webhook** | Konfigurasi URL & Secret (show/hide), Test Webhook, Reset Config, Daftar Event, Informasi Header/Payload, Delivery Log (dengan retry) |
+| **Web Chat** | Session selector, Search percakapan, Daftar percakapan (dengan unread badge), Chat area (incoming/outgoing), Input pesan, Mulai Chat Baru, Hapus Percakapan |
+
+### Dark Mode
+
+Klik ikon **🌙/☀️** di pojok kanan atas header untuk toggle dark mode. Preferensi disimpan di `localStorage` dan bertahan setelah refresh.
+
+### Keyboard Shortcuts
+
+| Shortcut | Fungsi |
+|----------|--------|
+| `Escape` | Tutup modal yang sedang terbuka |
+| `Ctrl+Enter` / `Cmd+Enter` | Kirim pesan di chat (saat fokus di input) |
+
+### Webhook Tab
+
+Tab ini menampilkan:
+- **Webhook Configuration** — Form untuk mengisi URL dan Secret webhook. Dilengkapi tombol **👁️** untuk show/hide secret, tombol **Test** untuk uji coba, dan tombol **Reset** untuk kembali ke default env.
+- **Event yang Dikirim** — Daftar 4 event webhook yang didukung dengan ikon dan deskripsi.
+- **Informasi Webhook** — Dokumentasi header HTTP dan contoh payload yang dikirim.
+- **Webhook Delivery Log** — Riwayat pengiriman webhook dengan status sukses/gagal, URL tujuan, dan tombol **⟳** untuk retry delivery yang gagal.
+
+### Web Chat Tab
+
+Tab ini menyediakan antarmuka chat real-time:
+- **Sidebar**: Pilih session bot → search percakapan → daftar percakapan dengan preview pesan terakhir dan waktu. Setiap percakapan memiliki tombol **🗑️** untuk hapus.
+- **Unread Badge**: Badge hijau dengan jumlah pesan baru yang belum dibaca per percakapan.
+- **Chat Area**: Tampilkan pesan incoming (kiri) dan outgoing (kanan) dengan timestamp dan tipe pesan.
+- **Mulai Chat Baru**: Klik tombol di sidebar → modal input nomor → validasi via API `onWhatsApp` → langsung buka percakapan jika nomor terdaftar.
+- **Real-time**: Pesan baru masuk otomatis muncul via SSE tanpa refresh halaman.
 
 ### Autentikasi Dashboard:
+
 Dashboard menggunakan **halaman login** (`/login`) dengan form username + password. Setelah login berhasil, session token disimpan di **localStorage** browser dan digunakan untuk semua request API. Tersedia tombol **Logout** di header dashboard.
 
 ---
@@ -849,7 +1018,7 @@ Dashboard menggunakan **halaman login** (`/login`) dengan form username + passwo
 | **Autentikasi SSE** | Semua SSE endpoint memerlukan token via `?token=` |
 | **Security Headers** | `X-Content-Type-Options`, `X-Frame-Options`, `X-XSS-Protection`, `Referrer-Policy`, `Strict-Transport-Security` |
 | **CORS** | Configurable via `CORS_ORIGIN` |
-| **Rate Limiter** | Pairing: 5/60s, Send: 30/60s, Check-Number: 10/60s |
+| **Rate Limiter** | Pairing: 5/60s, Send: 30/60s, Check-Number: 10/60s, Chat New: 10/60s |
 | **Body Size Limit** | 100KB per request |
 | **Message Length** | 64KB maksimal per pesan |
 | **Input Validation** | Phone format (8-15 digit), JID format, sanitasi input |
@@ -945,10 +1114,18 @@ Lalu akses di `http://localhost:3001`.
 - Cek koneksi EventSource di browser console (F12 > Console)
 - Pastikan token valid
 
-### docker-compose.yml tidak ditemukan
+### Webhook test gagal
 
-```bash
-cp docker-compose.yml_example docker-compose.yml
-```
+- Pastikan URL webhook dapat dijangkau dari server
+- Cek tidak ada firewall yang memblokir
+- Coba test via dashboard (tab Webhook > Test Webhook) atau via API:
+  ```bash
+  curl -X POST http://localhost:3000/api/webhook-test \
+    -H "Authorization: Bearer $API_KEY"
+  ```
 
----
+### Chat baru tidak muncul setelah validasi nomor
+
+- Pastikan nomor tujuan terdaftar di WhatsApp (validasi otomatis via `onWhatsApp`)
+- Session bot harus dalam status **connected**
+- Jika nomor valid, percakapan akan otomatis terbuka di sidebar chat

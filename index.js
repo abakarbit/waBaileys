@@ -22,8 +22,20 @@ const CORS_ORIGIN = process.env.CORS_ORIGIN || '*' // ganti dengan domain spesif
 const TRUST_PROXY = process.env.TRUST_PROXY || '' // 'true' atau jumlah hops
 
 // ===== WEBHOOK CONFIG =====
-const WEBHOOK_URL = process.env.WEBHOOK_URL || '' // URL untuk menerima webhook callback
-const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '' // Secret untuk HMAC signature webhook
+const WEBHOOK_URL = process.env.WEBHOOK_URL || '' // URL default dari env
+const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '' // Secret default dari env
+
+// Runtime override (bisa diubah via dashboard, tanpa restart)
+let runtimeWebhookUrl = ''
+let runtimeWebhookSecret = ''
+
+function getEffectiveWebhookUrl() {
+  return runtimeWebhookUrl || WEBHOOK_URL
+}
+
+function getEffectiveWebhookSecret() {
+  return runtimeWebhookSecret || WEBHOOK_SECRET
+}
 
 // ===== USER CONFIG =====
 const DEFAULT_USERNAME = process.env.DEFAULT_USERNAME || 'admin'
@@ -92,24 +104,79 @@ function emitLog(level, msg, err) {
 
 // ===== WEBHOOK =====
 async function sendWebhook(event, data) {
-  if (!WEBHOOK_URL) return
+  const url = getEffectiveWebhookUrl()
+  if (!url) return
+  const secret = getEffectiveWebhookSecret()
   try {
     const payload = JSON.stringify({ event, data, time: Date.now() })
-    const signature = WEBHOOK_SECRET
-      ? crypto.createHmac('sha256', WEBHOOK_SECRET).update(payload).digest('hex')
+    const signature = secret
+      ? crypto.createHmac('sha256', secret).update(payload).digest('hex')
       : ''
-    await fetch(WEBHOOK_URL, {
+    const response = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-Webhook-Signature': signature,
+        'X-Webhook-Event': event,
         'User-Agent': 'waBaileys/1.0',
       },
       body: payload,
     })
+    recordWebhookDelivery(event, response.status, 'success')
   } catch (err) {
+    recordWebhookDelivery(event, 0, 'error', err.message)
     emitLog('warn', `[Webhook] Gagal kirim event "${event}": ${err.message}`)
   }
+}
+
+// ===== WEBHOOK DELIVERY LOG =====
+const webhookLogStore = []
+const MAX_WEBHOOK_LOG = 200
+
+function recordWebhookDelivery(event, statusCode, result, errorMsg) {
+  const entry = {
+    time: Date.now(),
+    event,
+    statusCode,
+    result,
+    error: errorMsg || null,
+    url: getEffectiveWebhookUrl(),
+  }
+  webhookLogStore.push(entry)
+  if (webhookLogStore.length > MAX_WEBHOOK_LOG) webhookLogStore.shift()
+}
+
+// ===== IN-MEMORY MESSAGE STORE (untuk web chat) =====
+const messageStore = []
+const MAX_STORED_MESSAGES = 2000
+
+function storeMessage(msg) {
+  messageStore.push(msg)
+  if (messageStore.length > MAX_STORED_MESSAGES) messageStore.shift()
+}
+
+function getConversations(phone) {
+  const convs = new Map()
+  for (const msg of messageStore) {
+    if (msg.phone !== phone) continue
+    const key = msg.jid
+    if (!convs.has(key)) {
+      convs.set(key, { jid: key, lastMsg: msg, pushName: msg.pushName || '' })
+    } else {
+      const existing = convs.get(key)
+      if (msg.timestamp > existing.lastMsg.timestamp) {
+        existing.lastMsg = msg
+      }
+    }
+  }
+  return Array.from(convs.values())
+    .sort((a, b) => (b.lastMsg.timestamp || 0) - (a.lastMsg.timestamp || 0))
+}
+
+function getMessages(phone, jid, limit = 50) {
+  return messageStore
+    .filter(m => m.phone === phone && m.jid === jid)
+    .slice(-limit)
 }
 
 // ===== VALIDASI =====
@@ -203,16 +270,21 @@ class SessionManager {
           || msg.message?.extendedTextMessage?.text
           || msg.message?.imageMessage?.caption
           || ''
-        sendWebhook('message.incoming', {
+        const msgData = {
           phone,
-          from: msg.key?.remoteJid,
-          fromMe: msg.key?.fromMe,
+          jid: msg.key?.remoteJid,
+          fromMe: msg.key?.fromMe || false,
           text,
-          type: msg.message ? Object.keys(msg.message)[0] : null,
+          msgType: msg.message ? Object.keys(msg.message)[0] : null,
           id: msg.key?.id,
-          timestamp: msg.messageTimestamp,
-          pushName: msg.pushName,
-        })
+          timestamp: msg.messageTimestamp || Math.floor(Date.now() / 1000),
+          pushName: msg.pushName || '',
+        }
+        // Simpan ke message store untuk web chat
+        storeMessage(msgData)
+        emitChatEvent(msgData)
+        // Kirim webhook
+        sendWebhook('message.incoming', msgData)
       }
     })
 
@@ -538,9 +610,26 @@ function emitPairingEvent(phone, info) {
   const data = JSON.stringify(enriched)
   for (const res of pairingClients) {
     try {
-      res.write(`data: ${data}\n\n`)
+      res.write(`data: ${JSON.stringify(enriched)}\n\n`)
     } catch (e) {
       removePairingClient(res)
+    }
+  }
+}
+
+// ===== CHAT SSE (web chat real-time) =====
+const chatClients = new Set()
+
+function removeChatClient(res) {
+  chatClients.delete(res)
+}
+
+function emitChatEvent(msgData) {
+  for (const res of chatClients) {
+    try {
+      res.write(`data: ${JSON.stringify(msgData)}\n\n`)
+    } catch (e) {
+      removeChatClient(res)
     }
   }
 }
@@ -578,7 +667,7 @@ app.use((req, res, next) => {
   } else if (origin.includes(req.headers.origin || '')) {
     res.header('Access-Control-Allow-Origin', req.headers.origin)
   }
-  res.header('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS')
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
   res.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key')
   res.header('Access-Control-Expose-Headers', 'X-Request-Id')
   if (req.method === 'OPTIONS') return res.sendStatus(204)
@@ -978,6 +1067,17 @@ app.post('/api/send', requireAuth, rateLimit(30, 60000), async (req, res) => {
   try {
     const sent = await sendWithErrorCheck(session.sock, cleanTo, content, cleanPhone)
     emitLog('info', `[${phone}] Pesan terkirim ke ${cleanTo}`)
+    // Simpan ke message store untuk web chat
+    storeMessage({
+      phone: cleanPhone,
+      jid: cleanTo,
+      fromMe: true,
+      text: req.body.message || '',
+      msgType: req.body.type || 'text',
+      id: sent?.key?.id || null,
+      timestamp: Math.floor(Date.now() / 1000),
+      pushName: '',
+    })
     res.json({ success: true, id: sent?.key?.id })
   } catch (err) {
     const msg = err?.message || String(err)
@@ -1015,6 +1115,17 @@ app.post('/api/send-group', requireAuth, rateLimit(30, 60000), async (req, res) 
   try {
     const sent = await sendWithErrorCheck(session.sock, jid, content, cleanPhone)
     emitLog('info', `[${phone}] Pesan grup terkirim ke ${jid}`)
+    // Simpan ke message store untuk web chat
+    storeMessage({
+      phone: cleanPhone,
+      jid: jid,
+      fromMe: true,
+      text: req.body.message || '',
+      msgType: req.body.type || 'text',
+      id: sent?.key?.id || null,
+      timestamp: Math.floor(Date.now() / 1000),
+      pushName: '',
+    })
     res.json({ success: true, id: sent?.key?.id })
   } catch (err) {
     const msg = err?.message || String(err)
@@ -1106,6 +1217,216 @@ app.get('/api/pairing-status/:phone', requireAuth, (req, res) => {
   })
 })
 
+// ── Webhook Config ──
+app.get('/api/webhook-config', requireAuth, (req, res) => {
+  res.json({
+    url: getEffectiveWebhookUrl(),
+    secretConfigured: !!getEffectiveWebhookSecret(),
+    runtimeUrl: runtimeWebhookUrl,
+    runtimeSecretConfigured: !!runtimeWebhookSecret,
+    envUrl: WEBHOOK_URL,
+  })
+})
+
+app.put('/api/webhook-config', requireAuth, (req, res) => {
+  const { url, secret } = req.body
+  if (url !== undefined) {
+    if (url && !url.startsWith('http')) {
+      return res.status(400).json({ error: 'URL webhook harus dimulai dengan http:// atau https://' })
+    }
+    runtimeWebhookUrl = url || ''
+  }
+  if (secret !== undefined) {
+    runtimeWebhookSecret = secret || ''
+  }
+  emitLog('info', `[Webhook] Config diubah: url=${runtimeWebhookUrl ? '[TERKONFIGURASI]' : '[KOSONG]'}, secret=${runtimeWebhookSecret ? '[TERKONFIGURASI]' : '[KOSONG]'}`)
+  res.json({
+    success: true,
+    url: getEffectiveWebhookUrl(),
+    secretConfigured: !!getEffectiveWebhookSecret(),
+  })
+})
+
+// ── Webhook Test ──
+app.post('/api/webhook-test', requireAuth, async (req, res) => {
+  const url = getEffectiveWebhookUrl()
+  if (!url) {
+    return res.status(400).json({ error: 'Webhook URL belum dikonfigurasi' })
+  }
+  try {
+    const testPayload = {
+      event: 'test',
+      data: { message: 'Test webhook dari waBaileys dashboard' },
+      time: Date.now(),
+    }
+    const secret = getEffectiveWebhookSecret()
+    const payload = JSON.stringify(testPayload)
+    const signature = secret
+      ? crypto.createHmac('sha256', secret).update(payload).digest('hex')
+      : ''
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Webhook-Signature': signature,
+        'X-Webhook-Event': 'test',
+        'User-Agent': 'waBaileys/1.0',
+      },
+      body: payload,
+    })
+    const body = await response.text().catch(() => '')
+    recordWebhookDelivery('test', response.status, 'success')
+    res.json({
+      success: true,
+      statusCode: response.status,
+      body: body.slice(0, 500),
+    })
+  } catch (err) {
+    recordWebhookDelivery('test', 0, 'error', err.message)
+    res.status(502).json({ error: `Gagal: ${err.message}`, success: false })
+  }
+})
+
+// ── Webhook Delivery Log ──
+app.get('/api/webhook-log', requireAuth, (req, res) => {
+  res.json({ log: webhookLogStore.slice(-100).reverse() })
+})
+
+// ── Webhook Events List ──
+app.get('/api/webhook-events', requireAuth, (req, res) => {
+  const events = [
+    { event: 'message.incoming', description: 'Pesan baru masuk dari kontak', icon: 'inbox' },
+    { event: 'connection.open', description: 'Session WhatsApp berhasil terhubung', icon: 'link' },
+    { event: 'connection.close', description: 'Session WhatsApp terputus', icon: 'unlink' },
+    { event: 'test', description: 'Event test untuk verifikasi webhook', icon: 'zap' },
+  ]
+  res.json({ events })
+})
+
+// ── Webhook Config Reset ──
+app.post('/api/webhook-config/reset', requireAuth, (req, res) => {
+  runtimeWebhookUrl = ''
+  runtimeWebhookSecret = ''
+  emitLog('info', `[Webhook] Config di-reset ke default env`)
+  res.json({
+    success: true,
+    url: getEffectiveWebhookUrl(),
+    secretConfigured: !!getEffectiveWebhookSecret(),
+  })
+})
+
+// ── Webhook Retry ──
+app.post('/api/webhook-retry', requireAuth, async (req, res) => {
+  const { index } = req.body
+  if (typeof index !== 'number' || index < 0 || index >= webhookLogStore.length) {
+    return res.status(400).json({ error: 'Index tidak valid' })
+  }
+  const entry = webhookLogStore[index]
+  const url = entry.url
+  if (!url) return res.status(400).json({ error: 'Tidak ada URL webhook untuk entry ini' })
+
+  try {
+    const payload = JSON.stringify({ event: entry.event, data: { retry: true, originalTime: entry.time }, time: Date.now() })
+    const secret = getEffectiveWebhookSecret()
+    const signature = secret ? crypto.createHmac('sha256', secret).update(payload).digest('hex') : ''
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Webhook-Signature': signature,
+        'X-Webhook-Event': entry.event,
+        'User-Agent': 'waBaileys/1.0',
+      },
+      body: payload,
+    })
+    recordWebhookDelivery(entry.event + ' (retry)', response.status, 'success')
+    res.json({ success: true, statusCode: response.status })
+  } catch (err) {
+    recordWebhookDelivery(entry.event + ' (retry)', 0, 'error', err.message)
+    res.status(502).json({ error: err.message })
+  }
+})
+
+// ── Chat: SSE endpoint untuk real-time messages ──
+app.get('/api/chat/stream', requireAuth, (req, res) => {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream',
+    'Cache-Control': 'no-cache',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  })
+  chatClients.add(res)
+  req.on('close', () => removeChatClient(res))
+  const heartbeat = setInterval(() => {
+    try {
+      res.write(': heartbeat\n\n')
+    } catch (e) {
+      clearInterval(heartbeat)
+      removeChatClient(res)
+    }
+  }, SSE_HEARTBEAT_INTERVAL)
+  req.on('close', () => clearInterval(heartbeat))
+})
+
+// ── Chat: Daftar percakapan ──
+app.get('/api/chat/conversations/:phone', requireAuth, (req, res) => {
+  const phone = sanitizePhone(req.params.phone)
+  if (!phone) return res.status(400).json({ error: 'Nomor session diperlukan' })
+  const convs = getConversations(phone)
+  res.json({ conversations: convs })
+})
+
+// ── Chat: Riwayat pesan per kontak ──
+app.get('/api/chat/messages/:phone', requireAuth, (req, res) => {
+  const phone = sanitizePhone(req.params.phone)
+  const jid = req.query.jid
+  if (!phone || !jid) return res.status(400).json({ error: 'phone dan jid diperlukan' })
+  const limit = Math.min(parseInt(req.query.limit) || 50, 200)
+  const msgs = getMessages(phone, jid, limit)
+  res.json({ messages: msgs })
+})
+
+// ── Chat: Hapus percakapan ──
+app.delete('/api/chat/conversations/:phone/:jid', requireAuth, (req, res) => {
+  const phone = sanitizePhone(req.params.phone)
+  const jid = req.params.jid
+  if (!phone || !jid) return res.status(400).json({ error: 'phone dan jid diperlukan' })
+  let removed = 0
+  for (let i = messageStore.length - 1; i >= 0; i--) {
+    if (messageStore[i].phone === phone && messageStore[i].jid === jid) {
+      messageStore.splice(i, 1)
+      removed++
+    }
+  }
+  emitLog('info', `[Chat] ${removed} pesan dihapus untuk ${jid} (session ${phone})`)
+  res.json({ success: true, removed })
+})
+
+// ── Chat: Mulai percakapan baru (validasi nomor) ──
+app.post('/api/chat/new', requireAuth, rateLimit(10, 60000), async (req, res) => {
+  const { phone, to } = req.body
+  if (!phone || !to) return res.status(400).json({ error: 'phone dan to wajib diisi' })
+  const cleanPhone = sanitizePhone(phone)
+  const cleanTo = sanitizePhone(to)
+  if (!isValidPhone(cleanPhone)) return res.status(400).json({ error: 'Format nomor session tidak valid' })
+  if (!isValidPhone(cleanTo)) return res.status(400).json({ error: 'Format nomor tujuan tidak valid' })
+
+  const session = sessionManager.getSession(cleanPhone)
+  if (!session) return res.status(404).json({ error: 'Session tidak ditemukan' })
+  if (!session.connected) return res.status(503).json({ error: 'Session belum terhubung' })
+
+  try {
+    const targetJid = `${cleanTo}@s.whatsapp.net`
+    const [result] = await session.sock.onWhatsApp(targetJid)
+    if (!result || !result.exists) {
+      return res.status(404).json({ error: 'Nomor tidak terdaftar di WhatsApp', exists: false })
+    }
+    res.json({ success: true, jid: result.jid, exists: true })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
 // ── Login Page ──
 app.get('/login', (req, res) => {
   const filePath = path.join(__dirname, 'login.html')
@@ -1156,7 +1477,8 @@ async function restoreExistingSessions() {
 app.listen(PORT, '0.0.0.0', async () => {
   emitLog('info', `waBaileys server berjalan di port ${PORT}`)
   emitLog('info', `Dashboard: http://localhost:${PORT}/dashboard`)
-  emitLog('info', `API: POST /api/pair, /api/send, /api/send-group`)
+  emitLog('info', `API: POST /api/pair, /api/send, /api/send-group, /api/webhook-test`)
+  emitLog('info', `API: GET /api/webhook-config, /api/webhook-log, /api/chat/conversations, /api/chat/messages`)
   emitLog('info', `CORS origin: ${CORS_ORIGIN}`)
   if (TRUST_PROXY) emitLog('info', `Trust proxy: ${TRUST_PROXY} hop(s)`)
   emitLog('info', `API_KEY: ${API_KEY ? '[TERKONFIGURASI]' : '[TIDAK TERKONFIGURASI]'}`)
