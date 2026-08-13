@@ -1500,6 +1500,16 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
                 </button>
               </div>
             </div>
+            <div class="form-group">
+              <label class="form-label">Webhook Token (X-Webhook-Token)</label>
+              <div style="display:flex;gap:8px">
+                <input class="form-input" id="whToken" placeholder="Kosongkan jika tidak perlu token — dipakai n8n Header Auth" style="flex:1" type="password">
+                <button class="btn btn-ghost btn-icon" onclick="toggleToken()" title="Tampilkan/Sembunyikan Token" style="flex-shrink:0">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px" id="tokenEye"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                </button>
+              </div>
+              <div style="font-size:0.72rem;color:var(--text-muted);margin-top:4px">Untuk integrasi n8n: isi token ini, lalu di n8n Webhook node pilih <b>Header Auth</b> dengan Name: <code>X-Webhook-Token</code> dan Value: token yang sama.</div>
+            </div>
             <div class="modal-actions" style="margin-top:8px">
               <button class="btn btn-primary" onclick="saveWebhookConfig()">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
@@ -1538,16 +1548,27 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
             <div style="background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px;font-family:'JetBrains Mono',monospace;font-size:0.75rem;margin-bottom:16px">
               <div><span style="color:var(--accent)">Content-Type:</span> application/json</div>
               <div><span style="color:var(--accent)">X-Webhook-Event:</span> &lt;event_name&gt;</div>
-              <div><span style="color:var(--accent)">X-Webhook-Signature:</span> &lt;hmac_sha256&gt;</div>
+              <div><span style="color:var(--accent)">X-Webhook-Signature:</span> &lt;hmac_sha256&gt; <span style="color:var(--text-muted)">(jika secret diatur)</span></div>
+              <div><span style="color:var(--accent)">X-Webhook-Token:</span> &lt;token&gt; <span style="color:var(--text-muted)">(jika token diatur — untuk n8n Header Auth)</span></div>
               <div><span style="color:var(--accent)">User-Agent:</span> waBaileys/1.0</div>
             </div>
             <p><strong>Payload example:</strong></p>
             <div style="background:var(--bg-elevated);border:1px solid var(--border);border-radius:var(--radius-sm);padding:12px;font-family:'JetBrains Mono',monospace;font-size:0.75rem;line-height:1.6">
 {<br>
+  &nbsp;&nbsp;"id": "uuid-unik-untuk-dedupe",<br>
   &nbsp;&nbsp;"event": "message.incoming",<br>
   &nbsp;&nbsp;"data": { ... },<br>
   &nbsp;&nbsp;"time": 1700000000000<br>
 }
+            </div>
+            <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+              <p style="margin-bottom:8px"><strong>Integrasi n8n:</strong></p>
+              <ol style="padding-left:18px;margin:0;display:flex;flex-direction:column;gap:6px">
+                <li>Buat workflow n8n baru dengan node <b>Webhook</b> (HTTP Method: POST).</li>
+                <li>Salin URL webhook n8n ke field Webhook URL di atas, lalu klik <b>Test Webhook</b>.</li>
+                <li>Opsional: isi token di atas, lalu di node Webhook n8n pilih Auth: <b>Header Auth</b> (Name: <code>X-Webhook-Token</code>, Value: token sama).</li>
+                <li>Untuk balas pesan dari n8n: tambah node <b>HTTP Request</b> (POST ke <code>/api/send</code> waBaileys dengan header <code>X-API-Key</code>).</li>
+              </ol>
             </div>
           </div>
         </div>
@@ -2454,12 +2475,24 @@ function updateThemeIcon() {
   }
 })();
 
-// === SECRET TOGGLE ===
+// === SECRET / TOKEN TOGGLE ===
 function toggleSecret() {
   var input = document.getElementById('whSecret');
   var isPass = input.type === 'password';
   input.type = isPass ? 'text' : 'password';
   var eye = document.getElementById('secretEye');
+  if (isPass) {
+    eye.innerHTML = '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>';
+  } else {
+    eye.innerHTML = '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>';
+  }
+}
+
+function toggleToken() {
+  var input = document.getElementById('whToken');
+  var isPass = input.type === 'password';
+  input.type = isPass ? 'text' : 'password';
+  var eye = document.getElementById('tokenEye');
   if (isPass) {
     eye.innerHTML = '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>';
   } else {
@@ -2542,6 +2575,8 @@ function loadWebhookConfig() {
       document.getElementById('whUrl').value = data.url || '';
       document.getElementById('whSecret').value = data.secretConfigured ? '********' : '';
       document.getElementById('whSecret').type = 'password';
+      document.getElementById('whToken').value = data.tokenConfigured ? '********' : '';
+      document.getElementById('whToken').type = 'password';
       var badge = document.getElementById('webhookStatusBadge');
       var navBadge = document.getElementById('webhookBadge');
       if (data.url) {
@@ -2561,12 +2596,19 @@ function loadWebhookConfig() {
 function saveWebhookConfig() {
   var url = document.getElementById('whUrl').value.trim();
   var secret = document.getElementById('whSecret').value.trim();
+  var token = document.getElementById('whToken').value.trim();
   var body = { url: url };
   // Only send secret if changed (not the placeholder)
   if (secret && secret !== '********') {
     body.secret = secret;
   } else if (!secret) {
     body.secret = '';
+  }
+  // Only send token if changed (not the placeholder)
+  if (token && token !== '********') {
+    body.token = token;
+  } else if (!token) {
+    body.token = '';
   }
   apiFetch('/api/webhook-config', {
     method: 'PUT',

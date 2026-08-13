@@ -16,6 +16,7 @@
 - [Alur Pairing WhatsApp](#alur-pairing-whatsapp)
 - [Multi Session](#multi-session)
 - [Webhook](#webhook)
+- [Integrasi dengan n8n](#integrasi-dengan-n8n)
 - [Dashboard](#dashboard)
 - [Keamanan](#keamanan)
 - [Troubleshooting](#troubleshooting)
@@ -184,6 +185,10 @@ Server berjalan di `http://localhost:3000`.
 | `TRUST_PROXY` | `''` | ❌ | Jumlah hop trust proxy (jika di belakang reverse proxy) |
 | `WEBHOOK_URL` | `''` | ❌ | URL endpoint POST untuk webhook notifikasi (pesan masuk & event koneksi) |
 | `WEBHOOK_SECRET` | `''` | ❌ | Secret untuk HMAC-SHA256 signature webhook (`X-Webhook-Signature` header) |
+| `WEBHOOK_TOKEN` | `''` | ❌ | Token statis dikirim sebagai `X-Webhook-Token` — untuk **Header Auth** di n8n Webhook node |
+| `WEBHOOK_TIMEOUT_MS` | `10000` | ❌ | Timeout per percobaan kirim webhook (ms) |
+| `WEBHOOK_RETRIES` | `2` | ❌ | Retry otomatis jika webhook gagal (total percobaan = retries + 1) |
+| `WEBHOOK_RETRY_DELAY_MS` | `1000` | ❌ | Delay awal antar retry (ms, naik eksponensial) |
 | `TZ` | — | ❌ | Timezone container (contoh: `Asia/Jakarta`) |
 
 ---
@@ -820,21 +825,23 @@ waBaileys dapat mengirim notifikasi **pesan masuk** dan **event koneksi** ke URL
 
 | Event | Trigger | Data |
 |-------|---------|------|
-| `message.incoming` | Ada pesan baru masuk | `phone`, `jid`, `fromMe`, `text`, `msgType`, `timestamp` |
+| `message.incoming` | Ada pesan baru masuk | `phone`, `jid`, `from`, `isGroup`, `fromMe`, `text`, `msgType`, `id`, `timestamp`, `pushName` |
+| `message.status` | Status pengiriman pesan berubah | `phone`, `jid`, `fromMe`, `id`, `status` (0=error, 1=pending, 2=sent, 3=delivered, 4=read, 5=played), `statusName` |
 | `connection.open` | Session berhasil terhubung | `phone`, `jid` |
 | `connection.close` | Session terputus | `phone`, `statusCode`, `reason`, `willReconnect` |
 | `test` | Test dari dashboard/api | `message` |
 
 ### Konfigurasi
 
-Set `WEBHOOK_URL` dan (opsional) `WEBHOOK_SECRET` di `.env`:
+Set `WEBHOOK_URL` dan (opsional) `WEBHOOK_SECRET` / `WEBHOOK_TOKEN` di `.env`:
 
 ```ini
 WEBHOOK_URL=https://hook.example.com/whatsapp
 WEBHOOK_SECRET=rahasia_webhook
+WEBHOOK_TOKEN=rahasia_token_webhook
 ```
 
-Atau via dashboard (runtime, tanpa restart): buka tab **Webhook**, isi URL & Secret, klik **Simpan Config**. Konfigurasi runtime ini override env.
+Atau via dashboard (runtime, tanpa restart): buka tab **Webhook**, isi URL, Secret & Token, klik **Simpan Config**. Konfigurasi runtime ini override env.
 
 ### Format Payload
 
@@ -844,12 +851,15 @@ Semua webhook dikirim sebagai `POST` JSON dengan header:
 Content-Type: application/json
 X-Webhook-Event: <event_name>
 X-Webhook-Signature: <hmac_sha256>   // hanya jika secret diatur
+X-Webhook-Token: <token>             // hanya jika token diatur (untuk n8n Header Auth)
 User-Agent: waBaileys/1.0
 ```
 
 Payload:
+
 ```json
 {
+  "id": "5f0b8e9a-... (UUID unik per event, untuk dedupe di n8n)",
   "event": "message.incoming",
   "data": { ... },
   "time": 1712345678000
@@ -862,10 +872,13 @@ Terjadi saat ada pesan masuk ke nomor bot.
 
 ```json
 {
+  "id": "5f0b8e9a-7c2d-4b1e-9a3f-1d2e3f4a5b6c",
   "event": "message.incoming",
   "data": {
     "phone": "6281234567890",
     "jid": "6289876543210@s.whatsapp.net",
+    "from": "6289876543210",
+    "isGroup": false,
     "fromMe": false,
     "text": "Halo, ini pesan masuk",
     "msgType": "conversation",
@@ -876,6 +889,28 @@ Terjadi saat ada pesan masuk ke nomor bot.
   "time": 1712345678000
 }
 ```
+
+### Event: `message.status`
+
+Terjadi saat status pengiriman pesan berubah (pesan terkirim/delivered/dibaca/gagal). Berguna untuk tracking pengiriman di n8n.
+
+```json
+{
+  "id": "6f1c9faa-8d3e-4c2f-ba40-2e3f4a5b6c7d",
+  "event": "message.status",
+  "data": {
+    "phone": "6281234567890",
+    "jid": "6289876543210@s.whatsapp.net",
+    "fromMe": true,
+    "id": "ABEGYk80m2p7...",
+    "status": 3,
+    "statusName": "delivered"
+  },
+  "time": 1712345678000
+}
+```
+
+> Kode status: `0`=error, `1`=pending, `2`=sent, `3`=delivered, `4`=read, `5`=played.
 
 ### Event: `connection.open`
 
@@ -957,6 +992,143 @@ Authorization: Bearer <API_KEY>
 ```
 
 Atau klik tombol **Reset** di dashboard tab Webhook.
+
+### Keandalan Delivery
+
+- **Timeout** per percobaan: `WEBHOOK_TIMEOUT_MS` (default 10 detik) — request yang menggantung dibatalkan.
+- **Retry otomatis**: `WEBHOOK_RETRIES` (default 2) dengan backoff eksponensial (`WEBHOOK_RETRY_DELAY_MS` × 1, 2, 4...). Total percobaan = retries + 1.
+- **Non-2xx dianggap gagal**: respons HTTP selain 2xx dicatat sebagai ✗ di Delivery Log dan memicu retry.
+- Entry yang tetap gagal bisa dikirim ulang manual lewat tombol **⟳** di dashboard.
+
+---
+
+## Integrasi dengan n8n
+
+waBaileys siap dipakai sebagai **trigger** dan **action** di n8n.
+
+```
+┌──────────────┐  webhook POST   ┌─────────────────────┐
+│  waBaileys   │ ───────────────► │  n8n Webhook node   │
+│  (WhatsApp)  │                  │  (trigger workflow) │
+└──────────────┘                  └──────────┬──────────┘
+                                             │ proses otomatis
+                                             ▼
+┌──────────────┐  POST /api/send  ┌─────────────────────┐
+│  waBaileys   │ ◄─────────────── │  n8n HTTP Request   │
+│  (kirim WA)  │   X-API-Key      │  (action / balas)   │
+└──────────────┘                  └─────────────────────┘
+```
+
+### Arah 1: WhatsApp → n8n (trigger)
+
+1. Di n8n, buat workflow baru dan tambah node **Webhook**:
+   - **HTTP Method**: `POST`
+   - Aktifkan workflow (toggle **Active**), lalu salin **Production URL**.
+2. Di dashboard waBaileys (tab **Webhook**), tempel URL tersebut ke **Webhook URL** dan klik **Test Webhook**. Workflow n8n akan ter-trigger dengan event `test`.
+3. (Opsional, direkomendasikan) Set **Webhook Token** di waBaileys, lalu di node Webhook n8n:
+   - **Authentication**: `Header Auth`
+   - **Name**: `X-Webhook-Token`
+   - **Value**: token yang sama persis
+   > n8n tidak bisa memverifikasi HMAC-SHA256 secara native, jadi `X-Webhook-Token` adalah cara termudah mengamankan trigger. `X-Webhook-Signature` tetap dikirim untuk verifikasi tambahan via Code node jika dibutuhkan.
+
+Data yang diterima n8n (`$json`):
+```json
+{
+  "id": "uuid-unik (pakai untuk dedupe)",
+  "event": "message.incoming",
+  "data": {
+    "phone": "6281234567890",
+    "from": "6289876543210",
+    "text": "Halo",
+    "msgType": "conversation",
+    ...
+  },
+  "time": 1712345678000
+}
+```
+Akses via ekspresi n8n, contoh: `{{ $json.data.text }}`, `{{ $json.data.from }}`, `{{ $json.event }}`.
+
+### Arah 2: n8n → WhatsApp (kirim/balas)
+
+Tambahkan node **HTTP Request** di n8n dengan konfigurasi:
+
+| Field | Nilai |
+|-------|-------|
+| **Method** | `POST` |
+| **URL** | `http://<host-wabaileys>:3000/api/send` |
+| **Authentication** | `Generic Credential Type` → `Header Auth` |
+| **Name** | `X-API-Key` |
+| **Value** | API_KEY waBaileys Anda |
+| **Body Content Type** | `JSON` |
+
+Body untuk membalas pesan masuk:
+```json
+{
+  "phone": "6281234567890",
+  "to": "{{ $json.data.from }}",
+  "message": "Pesan otomatis dari n8n!"
+}
+```
+
+Body untuk kirim gambar (dari URL):
+```json
+{
+  "phone": "6281234567890",
+  "to": "6289876543210",
+  "type": "image",
+  "imageUrl": "https://example.com/gambar.jpg",
+  "message": "Caption opsional"
+}
+```
+
+### Contoh Workflow (import JSON)
+
+Simpan sebagai file `.json` lalu **Import from File** di n8n. Ganti `<API_KEY>` dan `<WEBHOOK_URL>` sesuai environment Anda.
+
+```json
+{
+  "name": "waBaileys Auto Reply",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wa-bot"
+      },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "wa-bot"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:3000/api/send",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\n  \"phone\": \"6281234567890\",\n  \"to\": \"={{ $json.data.from }}\",\n  \"message\": \"Terima kasih! Pesan Anda diterima bot.\"\n}",
+        "options": {
+          "headerParameters": {
+            "parameters": [
+              { "name": "X-API-Key", "value": "<API_KEY>" }
+            ]
+          }
+        }
+      },
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [200, 0]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "HTTP Request", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" }
+}
+```
+
+> Catatan: jika n8n di host lain, pastikan URL webhook n8n bisa diakses dari server waBaileys (bukan `localhost`), dan sebaliknya. Untuk produksi, gunakan HTTPS (reverse proxy / tunnel) untuk kedua arah.
 
 ---
 

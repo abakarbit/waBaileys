@@ -24,10 +24,15 @@ const TRUST_PROXY = process.env.TRUST_PROXY || '' // 'true' atau jumlah hops
 // ===== WEBHOOK CONFIG =====
 const WEBHOOK_URL = process.env.WEBHOOK_URL || '' // URL default dari env
 const WEBHOOK_SECRET = process.env.WEBHOOK_SECRET || '' // Secret default dari env
+const WEBHOOK_TOKEN = process.env.WEBHOOK_TOKEN || '' // Token statis default dari env (untuk n8n Header Auth / akses sederhana)
+const WEBHOOK_TIMEOUT_MS = parseInt(process.env.WEBHOOK_TIMEOUT_MS || '10000') // Timeout tiap percobaan kirim
+const WEBHOOK_RETRIES = parseInt(process.env.WEBHOOK_RETRIES || '2') // Jumlah retry otomatis saat gagal
+const WEBHOOK_RETRY_DELAY_MS = parseInt(process.env.WEBHOOK_RETRY_DELAY_MS || '1000') // Delay antar retry
 
 // Runtime override (bisa diubah via dashboard, tanpa restart)
 let runtimeWebhookUrl = ''
 let runtimeWebhookSecret = ''
+let runtimeWebhookToken = ''
 
 function getEffectiveWebhookUrl() {
   return runtimeWebhookUrl || WEBHOOK_URL
@@ -35,6 +40,10 @@ function getEffectiveWebhookUrl() {
 
 function getEffectiveWebhookSecret() {
   return runtimeWebhookSecret || WEBHOOK_SECRET
+}
+
+function getEffectiveWebhookToken() {
+  return runtimeWebhookToken || WEBHOOK_TOKEN
 }
 
 // ===== USER CONFIG =====
@@ -67,9 +76,11 @@ if (REQUIRE_API_KEY && !API_KEY) {
 // Trust proxy akan dipasang ke app Express setelah app dibuat (line ~490)
 
 // ===== LOGGER =====
+// destination: 1 (fd stdout) — bukan '/dev/stdout', agar tetap jalan saat
+// stdout berupa pipe (docker tanpa -t, systemd, dsb). '/dev/stdout' gagal ENXIO di pipe.
 const logger = pino({
   level: LOG_LEVEL,
-  transport: { target: 'pino/file', options: { destination: '/dev/stdout' } },
+  transport: { target: 'pino/file', options: { destination: 1 } },
 })
 
 // ===== LOG STORE (in-memory, untuk dashboard SSE) =====
@@ -103,29 +114,81 @@ function emitLog(level, msg, err) {
 }
 
 // ===== WEBHOOK =====
+// Bangun payload webhook standar. `id` unik per event berguna untuk dedupe di n8n.
+function buildWebhookPayload(event, data) {
+  return {
+    id: crypto.randomUUID(),
+    event,
+    data,
+    time: Date.now(),
+  }
+}
+
+// Kirim payload ke URL webhook dengan timeout + retry otomatis.
+// Mengembalikan { statusCode, ok } — tidak pernah throw untuk kegagalan HTTP,
+// hanya throw untuk error non-HTTP setelah semua retry habis.
+async function postWebhook(url, payload, event, options = {}) {
+  const { timeoutMs = WEBHOOK_TIMEOUT_MS, retries = WEBHOOK_RETRIES, retryDelayMs = WEBHOOK_RETRY_DELAY_MS } = options
+  const secret = getEffectiveWebhookSecret()
+  const token = getEffectiveWebhookToken()
+  const body = JSON.stringify(payload)
+  const signature = secret
+    ? crypto.createHmac('sha256', secret).update(body).digest('hex')
+    : ''
+
+  const headers = {
+    'Content-Type': 'application/json',
+    'X-Webhook-Event': event,
+    'User-Agent': 'waBaileys/1.0',
+  }
+  if (signature) headers['X-Webhook-Signature'] = signature
+  if (token) headers['X-Webhook-Token'] = token
+
+  let lastErr = null
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, retryDelayMs * Math.pow(2, attempt - 1)))
+    }
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    try {
+      const response = await fetch(url, { method: 'POST', headers, body, signal: controller.signal })
+      clearTimeout(timer)
+      const ok = response.ok
+      const status = response.status
+      if (ok) {
+        return { statusCode: status, ok: true }
+      }
+      lastErr = new Error(`HTTP ${status}`)
+      if (attempt < retries) {
+        emitLog('warn', `[Webhook] ${event}: HTTP ${status}, retry ${attempt + 1}/${retries}`)
+      }
+    } catch (err) {
+      clearTimeout(timer)
+      lastErr = err
+      if (attempt < retries) {
+        emitLog('warn', `[Webhook] ${event}: ${err.message}, retry ${attempt + 1}/${retries}`)
+      }
+    }
+  }
+  throw lastErr || new Error('Webhook delivery failed')
+}
+
 async function sendWebhook(event, data) {
   const url = getEffectiveWebhookUrl()
   if (!url) return
-  const secret = getEffectiveWebhookSecret()
+  const payload = buildWebhookPayload(event, data)
   try {
-    const payload = JSON.stringify({ event, data, time: Date.now() })
-    const signature = secret
-      ? crypto.createHmac('sha256', secret).update(payload).digest('hex')
-      : ''
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Signature': signature,
-        'X-Webhook-Event': event,
-        'User-Agent': 'waBaileys/1.0',
-      },
-      body: payload,
-    })
-    recordWebhookDelivery(event, response.status, 'success')
+    const { statusCode, ok } = await postWebhook(url, payload, event)
+    if (ok) {
+      recordWebhookDelivery(event, statusCode, 'success')
+    } else {
+      recordWebhookDelivery(event, statusCode, 'error', `HTTP ${statusCode}`)
+      emitLog('warn', `[Webhook] Gagal kirim event "${event}": HTTP ${statusCode} (sudah dicoba ${WEBHOOK_RETRIES + 1}x)`)
+    }
   } catch (err) {
     recordWebhookDelivery(event, 0, 'error', err.message)
-    emitLog('warn', `[Webhook] Gagal kirim event "${event}": ${err.message}`)
+    emitLog('warn', `[Webhook] Gagal kirim event "${event}" setelah ${WEBHOOK_RETRIES + 1} percobaan: ${err.message}`)
   }
 }
 
@@ -273,6 +336,8 @@ class SessionManager {
         const msgData = {
           phone,
           jid: msg.key?.remoteJid,
+          from: msg.key?.remoteJid?.split('@')[0] || null,
+          isGroup: !!msg.key?.remoteJid?.endsWith('@g.us'),
           fromMe: msg.key?.fromMe || false,
           text,
           msgType: msg.message ? Object.keys(msg.message)[0] : null,
@@ -285,6 +350,25 @@ class SessionManager {
         emitChatEvent(msgData)
         // Kirim webhook
         sendWebhook('message.incoming', msgData)
+      }
+    })
+
+    // Webhook: status pengiriman pesan (sent/delivered/read/error)
+    sock.ev.on('messages.update', (updates) => {
+      if (!updates || updates.length === 0) return
+      const statusNames = ['error', 'pending', 'sent', 'delivered', 'read', 'played']
+      for (const update of updates) {
+        if (!update.key) continue
+        const status = update.update?.status
+        if (typeof status !== 'number') continue
+        sendWebhook('message.status', {
+          phone,
+          jid: update.key.remoteJid,
+          fromMe: update.key.fromMe || false,
+          id: update.key.id,
+          status,
+          statusName: statusNames[status] || 'unknown',
+        })
       }
     })
 
@@ -1222,14 +1306,18 @@ app.get('/api/webhook-config', requireAuth, (req, res) => {
   res.json({
     url: getEffectiveWebhookUrl(),
     secretConfigured: !!getEffectiveWebhookSecret(),
+    tokenConfigured: !!getEffectiveWebhookToken(),
     runtimeUrl: runtimeWebhookUrl,
     runtimeSecretConfigured: !!runtimeWebhookSecret,
+    runtimeTokenConfigured: !!runtimeWebhookToken,
     envUrl: WEBHOOK_URL,
+    timeoutMs: WEBHOOK_TIMEOUT_MS,
+    retries: WEBHOOK_RETRIES,
   })
 })
 
 app.put('/api/webhook-config', requireAuth, (req, res) => {
-  const { url, secret } = req.body
+  const { url, secret, token } = req.body
   if (url !== undefined) {
     if (url && !url.startsWith('http')) {
       return res.status(400).json({ error: 'URL webhook harus dimulai dengan http:// atau https://' })
@@ -1239,11 +1327,15 @@ app.put('/api/webhook-config', requireAuth, (req, res) => {
   if (secret !== undefined) {
     runtimeWebhookSecret = secret || ''
   }
-  emitLog('info', `[Webhook] Config diubah: url=${runtimeWebhookUrl ? '[TERKONFIGURASI]' : '[KOSONG]'}, secret=${runtimeWebhookSecret ? '[TERKONFIGURASI]' : '[KOSONG]'}`)
+  if (token !== undefined) {
+    runtimeWebhookToken = token || ''
+  }
+  emitLog('info', `[Webhook] Config diubah: url=${runtimeWebhookUrl ? '[TERKONFIGURASI]' : '[KOSONG]'}, secret=${runtimeWebhookSecret ? '[TERKONFIGURASI]' : '[KOSONG]'}, token=${runtimeWebhookToken ? '[TERKONFIGURASI]' : '[KOSONG]'}`)
   res.json({
     success: true,
     url: getEffectiveWebhookUrl(),
     secretConfigured: !!getEffectiveWebhookSecret(),
+    tokenConfigured: !!getEffectiveWebhookToken(),
   })
 })
 
@@ -1254,32 +1346,16 @@ app.post('/api/webhook-test', requireAuth, async (req, res) => {
     return res.status(400).json({ error: 'Webhook URL belum dikonfigurasi' })
   }
   try {
-    const testPayload = {
-      event: 'test',
-      data: { message: 'Test webhook dari waBaileys dashboard' },
-      time: Date.now(),
+    const testPayload = buildWebhookPayload('test', { message: 'Test webhook dari waBaileys dashboard' })
+    const { statusCode, ok } = await postWebhook(url, testPayload, 'test')
+    recordWebhookDelivery('test', statusCode, ok ? 'success' : 'error', ok ? null : `HTTP ${statusCode}`)
+    if (!ok) {
+      return res.status(502).json({ error: `Endpoint merespons HTTP ${statusCode}`, success: false, statusCode })
     }
-    const secret = getEffectiveWebhookSecret()
-    const payload = JSON.stringify(testPayload)
-    const signature = secret
-      ? crypto.createHmac('sha256', secret).update(payload).digest('hex')
-      : ''
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Signature': signature,
-        'X-Webhook-Event': 'test',
-        'User-Agent': 'waBaileys/1.0',
-      },
-      body: payload,
-    })
-    const body = await response.text().catch(() => '')
-    recordWebhookDelivery('test', response.status, 'success')
     res.json({
       success: true,
-      statusCode: response.status,
-      body: body.slice(0, 500),
+      statusCode,
+      note: 'Webhook diterima. Jika memakai n8n Webhook node, cek workflow sudah aktif dan HTTP Method = POST.',
     })
   } catch (err) {
     recordWebhookDelivery('test', 0, 'error', err.message)
@@ -1296,6 +1372,7 @@ app.get('/api/webhook-log', requireAuth, (req, res) => {
 app.get('/api/webhook-events', requireAuth, (req, res) => {
   const events = [
     { event: 'message.incoming', description: 'Pesan baru masuk dari kontak', icon: 'inbox' },
+    { event: 'message.status', description: 'Status pengiriman pesan (sent/delivered/read/error)', icon: 'check-circle' },
     { event: 'connection.open', description: 'Session WhatsApp berhasil terhubung', icon: 'link' },
     { event: 'connection.close', description: 'Session WhatsApp terputus', icon: 'unlink' },
     { event: 'test', description: 'Event test untuk verifikasi webhook', icon: 'zap' },
@@ -1307,11 +1384,13 @@ app.get('/api/webhook-events', requireAuth, (req, res) => {
 app.post('/api/webhook-config/reset', requireAuth, (req, res) => {
   runtimeWebhookUrl = ''
   runtimeWebhookSecret = ''
+  runtimeWebhookToken = ''
   emitLog('info', `[Webhook] Config di-reset ke default env`)
   res.json({
     success: true,
     url: getEffectiveWebhookUrl(),
     secretConfigured: !!getEffectiveWebhookSecret(),
+    tokenConfigured: !!getEffectiveWebhookToken(),
   })
 })
 
@@ -1326,21 +1405,13 @@ app.post('/api/webhook-retry', requireAuth, async (req, res) => {
   if (!url) return res.status(400).json({ error: 'Tidak ada URL webhook untuk entry ini' })
 
   try {
-    const payload = JSON.stringify({ event: entry.event, data: { retry: true, originalTime: entry.time }, time: Date.now() })
-    const secret = getEffectiveWebhookSecret()
-    const signature = secret ? crypto.createHmac('sha256', secret).update(payload).digest('hex') : ''
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Webhook-Signature': signature,
-        'X-Webhook-Event': entry.event,
-        'User-Agent': 'waBaileys/1.0',
-      },
-      body: payload,
-    })
-    recordWebhookDelivery(entry.event + ' (retry)', response.status, 'success')
-    res.json({ success: true, statusCode: response.status })
+    const payload = buildWebhookPayload(entry.event, { retry: true, originalTime: entry.time })
+    const { statusCode, ok } = await postWebhook(url, payload, entry.event)
+    recordWebhookDelivery(entry.event + ' (retry)', statusCode, ok ? 'success' : 'error', ok ? null : `HTTP ${statusCode}`)
+    if (!ok) {
+      return res.status(502).json({ error: `Endpoint merespons HTTP ${statusCode}`, success: false, statusCode })
+    }
+    res.json({ success: true, statusCode })
   } catch (err) {
     recordWebhookDelivery(entry.event + ' (retry)', 0, 'error', err.message)
     res.status(502).json({ error: err.message })
@@ -1483,6 +1554,8 @@ app.listen(PORT, '0.0.0.0', async () => {
   if (TRUST_PROXY) emitLog('info', `Trust proxy: ${TRUST_PROXY} hop(s)`)
   emitLog('info', `API_KEY: ${API_KEY ? '[TERKONFIGURASI]' : '[TIDAK TERKONFIGURASI]'}`)
   emitLog('info', `Webhook: ${WEBHOOK_URL ? '[TERKONFIGURASI]' : '[TIDAK ADA]'}`)
+  if (WEBHOOK_TOKEN) emitLog('info', `Webhook token: [TERKONFIGURASI] (dikirim sebagai X-Webhook-Token)`)
+  emitLog('info', `Webhook delivery: timeout ${WEBHOOK_TIMEOUT_MS}ms, retry ${WEBHOOK_RETRIES}x`)
 
   // Restore session WhatsApp yang sudah pernah dipair
   await restoreExistingSessions()
