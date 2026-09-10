@@ -1451,9 +1451,18 @@ app.get('/api/chat/stream', requireAuth, (req, res) => {
 // ── Chat: Daftar percakapan ──
 app.get('/api/chat/conversations/:phone', requireAuth, (req, res) => {
   const phone = sanitizePhone(req.params.phone)
-  if (!phone) return res.status(400).json({ error: 'Nomor session diperlukan' })
-  const convs = getConversations(phone)
-  res.json({ conversations: convs })
+  if (!phone) {
+    emitLog('warn', '[Chat] Invalid phone number in conversations request')
+    return res.status(400).json({ error: 'Nomor session diperlukan' })
+  }
+  try {
+    const convs = getConversations(phone)
+    emitLog('info', `[Chat] Loaded ${convs.length} conversations for ${phone}`)
+    res.json({ conversations: convs })
+  } catch (err) {
+    emitLog('error', `[Chat] Error loading conversations for ${phone}: ${err.message}`)
+    res.status(500).json({ error: 'Internal server error: ' + err.message })
+  }
 })
 
 // ── Chat: Daftar kontak tersedia (dari session) ──
@@ -1567,12 +1576,16 @@ app.get('/', (req, res) => {
 // ===== START =====
 async function restoreExistingSessions() {
   try {
+    emitLog('info', `🔍 Starting session restore from ${AUTH_BASE}...`)
+
     if (!fs.existsSync(AUTH_BASE)) {
-      emitLog('info', `No auth folder found at ${AUTH_BASE}`)
+      emitLog('info', `📁 No auth folder found at ${AUTH_BASE}`)
       return
     }
 
     const dirs = fs.readdirSync(AUTH_BASE)
+    emitLog('info', `📂 Found ${dirs.length} directories in auth folder: ${dirs.join(', ')}`)
+
     if (dirs.length === 0) {
       emitLog('info', `Auth folder empty. No sessions to restore.`)
       return
@@ -1584,30 +1597,37 @@ async function restoreExistingSessions() {
 
     for (const name of dirs) {
       const credsPath = path.join(AUTH_BASE, name, 'creds.json')
+      emitLog('debug', `Checking credentials for ${name} at ${credsPath}`)
+
       if (!fs.existsSync(credsPath)) {
+        emitLog('warn', `⏭️  No creds.json for ${name}, skipping`)
         skipped++
         continue
       }
 
       try {
-        const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'))
+        const credsContent = fs.readFileSync(credsPath, 'utf8')
+        const creds = JSON.parse(credsContent)
+        emitLog('debug', `Creds loaded for ${name}: registered=${creds.registered}`)
+
         if (creds.registered) {
+          emitLog('info', `🚀 Starting session for ${name}...`)
           await sessionManager.startSession(name)
           restored++
-          emitLog('info', `✓ Session restored: ${name}`)
+          emitLog('info', `✅ Session restored: ${name}`)
         } else {
           invalid++
           emitLog('warn', `⚠️  Session not registered: ${name} (needs re-pairing)`)
         }
       } catch (e) {
         invalid++
-        emitLog('error', `✗ Invalid creds.json for ${name}: ${e.message}`)
+        emitLog('error', `❌ Error processing ${name}: ${e.message}`)
       }
     }
 
-    emitLog('info', `Session restore summary: ${restored} restored, ${invalid} invalid, ${skipped} skipped`)
+    emitLog('info', `📊 Session restore summary: ${restored} restored, ${invalid} invalid, ${skipped} skipped`)
     if (restored === 0 && dirs.length > 0) {
-      emitLog('warn', `⚠️  No valid sessions restored. Check auth folder permissions or re-pair.`)
+      emitLog('warn', `⚠️  No valid sessions restored. Check auth folder or re-pair.`)
     }
   } catch (e) {
     emitLog('error', `Session restore failed: ${e.message}`)
