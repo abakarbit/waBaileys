@@ -1456,6 +1456,41 @@ app.get('/api/chat/conversations/:phone', requireAuth, (req, res) => {
   res.json({ conversations: convs })
 })
 
+// ── Chat: Daftar kontak tersedia (dari session) ──
+app.get('/api/contacts/:phone', requireAuth, (req, res) => {
+  const phone = sanitizePhone(req.params.phone)
+  if (!phone) return res.status(400).json({ error: 'Nomor session diperlukan' })
+
+  const session = sessionManager.getSession(phone)
+  if (!session) return res.status(404).json({ error: 'Session tidak ditemukan' })
+  if (!session.connected) return res.status(503).json({ error: 'Session belum terhubung' })
+
+  try {
+    // Get contacts dari socket (Baileys store)
+    const contacts = session.sock.store?.contacts || {}
+    const contactList = Object.entries(contacts)
+      .filter(([jid]) => !jid.includes('@g.us')) // Filter individual contacts only (not groups)
+      .map(([jid, contact]) => ({
+        jid,
+        phone: jid.split('@')[0],
+        name: contact?.name || contact?.notify || jid.split('@')[0],
+        pushName: contact?.pushName || '',
+        shortName: contact?.shortName || '',
+        isBusiness: contact?.isBusiness || false,
+        isMyContact: contact?.isMyContact || false,
+      }))
+      .sort((a, b) => (a.name || '').localeCompare(b.name || '')) // Sort alphabetically
+
+    res.json({
+      success: true,
+      total: contactList.length,
+      contacts: contactList
+    })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
 // ── Chat: Riwayat pesan per kontak ──
 app.get('/api/chat/messages/:phone', requireAuth, (req, res) => {
   const phone = sanitizePhone(req.params.phone)

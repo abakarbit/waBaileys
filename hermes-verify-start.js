@@ -1,0 +1,10 @@
+process.env.API_KEY = 'c9ff819004d566aa2371fe74279030d5fb674c80';
+process.env.REQUIRE_API_KEY = 'true';
+process.env.LOG_LEVEL = 'info';
+process.env.TZ = 'Asia/Jakarta';
+process.env.DEFAULT_USERNAME = 'admin';
+process.env.DEFAULT_PASSWORD = '86200c1c4609af49';
+process.env.DISPLAY_NAME = 'WhatsApp Bot';
+process.env.CORS_ORIGIN = '*';
+process.env.PORT = '3099';
+require('./index.js');

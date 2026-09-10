@@ -869,6 +869,47 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
   box-shadow: 0 1px 3px rgba(0,0,0,0.06);
 }
 
+/* === CONTACT ITEM (Modal) === */
+.contact-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+  transition: var(--transition);
+}
+.contact-item:hover { background: var(--bg-input); }
+.contact-item:last-child { border-bottom: none; }
+.contact-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--accent);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+.contact-info { flex: 1; min-width: 0; }
+.contact-name {
+  font-weight: 500;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.contact-phone {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+  font-family: 'JetBrains Mono', monospace;
+}
+
 /* === QR SECTION === */
 .pair-qr-section { display: none; }
 .pair-qr-section.visible { display: block; }
@@ -1626,10 +1667,14 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
                 <p style="font-size:0.78rem">Pilih session bot untuk melihat percakapan</p>
               </div>
             </div>
-            <div style="padding:10px 12px;border-top:1px solid var(--border)">
-              <button class="btn btn-primary btn-sm" onclick="showNewChatModal()" style="width:100%">
+            <div style="padding:10px 12px;border-top:1px solid var(--border);display:flex;gap:8px">
+              <button class="btn btn-primary btn-sm" onclick="showNewChatModal()" style="flex:1">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
-                Mulai Chat Baru
+                Chat Baru
+              </button>
+              <button class="btn btn-ghost btn-sm" onclick="showContactsModal()" title="Lihat daftar kontak tersedia" style="flex:1">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+                Kontak
               </button>
             </div>
           </div>
@@ -1769,6 +1814,27 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
       <div class="modal-actions">
         <button class="btn btn-ghost" onclick="hidePairModal()">Tutup</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- CONTACTS MODAL -->
+<div class="modal-overlay" id="contactsModal" onclick="if(event.target===this)hideContactsModal()">
+  <div class="modal" role="dialog" aria-modal="true" style="max-width:480px;max-height:80vh">
+    <div class="modal-header">
+      <div class="modal-header-icon" style="background:var(--accent-dim);color:var(--accent)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      </div>
+      <h3>Daftar Kontak (<span id="contactsModalCount">0</span>)</h3>
+      <input class="form-input" id="contactsSearchInput" placeholder="Cari kontak..." style="width:100%;margin-top:12px;font-size:0.9rem" oninput="filterContacts()">
+    </div>
+    <div class="modal-body" style="max-height:calc(80vh - 140px);overflow-y:auto;padding:0">
+      <div id="contactsModalList" style="display:flex;flex-direction:column">
+        <div style="color:var(--text-muted);font-size:0.85rem;padding:20px;text-align:center">Loading kontak...</div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="hideContactsModal()">Tutup</button>
     </div>
   </div>
 </div>
@@ -2165,6 +2231,93 @@ function hidePairModal() {
   document.getElementById('pairModal').classList.remove('open');
   if (pairingTimerInterval) clearInterval(pairingTimerInterval);
   currentPairingPhone = null;
+}
+
+// === CONTACTS MODAL ===
+var allContactsList = [];
+
+function showContactsModal() {
+  if (!chatSelectedPhone) {
+    return toast('error', 'Pilih session terlebih dahulu');
+  }
+  document.getElementById('contactsModal').classList.add('open');
+  document.getElementById('contactsSearchInput').value = '';
+  document.getElementById('contactsSearchInput').focus();
+  loadContacts();
+}
+
+function hideContactsModal() {
+  document.getElementById('contactsModal').classList.remove('open');
+  allContactsList = [];
+  document.getElementById('contactsSearchInput').value = '';
+}
+
+function loadContacts() {
+  var list = document.getElementById('contactsModalList');
+  list.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:20px;text-align:center">🔄 Loading kontak...</div>';
+
+  apiFetch('/api/contacts/' + chatSelectedPhone)
+    .then(function(r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data) {
+      if (!data.contacts) throw new Error('Invalid response');
+      allContactsList = data.contacts;
+      document.getElementById('contactsModalCount').textContent = data.total || 0;
+      renderContacts(allContactsList);
+    })
+    .catch(function(err) {
+      console.error('Load contacts error:', err);
+      list.innerHTML = '<div style="color:var(--danger);font-size:0.85rem;padding:20px;text-align:center">❌ Gagal load kontak: ' + escapeHtml(err.message) + '</div>';
+    });
+}
+
+function renderContacts(contacts) {
+  var list = document.getElementById('contactsModalList');
+  if (!contacts || contacts.length === 0) {
+    list.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:20px;text-align:center">Tidak ada kontak</div>';
+    return;
+  }
+
+  list.innerHTML = contacts.map(function(c) {
+    var initial = (c.name || c.phone).charAt(0).toUpperCase();
+    var phone = c.phone;
+    var displayName = c.name || phone;
+    return '<div class="contact-item" onclick="selectContact(\'' + escapeHtml(phone) + '\', \'' + escapeHtml(displayName) + '\')" title="' + escapeHtml(phone) + '">' +
+      '<div class="contact-avatar">' + escapeHtml(initial) + '</div>' +
+      '<div class="contact-info">' +
+        '<div class="contact-name">' + escapeHtml(displayName) + '</div>' +
+        '<div class="contact-phone">+' + escapeHtml(phone) + '</div>' +
+      '</div>' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:18px;height:18px;color:var(--text-muted)"><polyline points="9 18 15 12 9 6"/></svg>' +
+    '</div>';
+  }).join('');
+}
+
+function filterContacts() {
+  var query = document.getElementById('contactsSearchInput').value.toLowerCase().trim();
+  if (!query) {
+    renderContacts(allContactsList);
+    return;
+  }
+
+  var filtered = allContactsList.filter(function(c) {
+    return (c.name || '').toLowerCase().includes(query) ||
+           (c.phone || '').toLowerCase().includes(query) ||
+           (c.pushName || '').toLowerCase().includes(query);
+  });
+  renderContacts(filtered);
+}
+
+function selectContact(phone, name) {
+  console.log('Selected contact:', phone, name);
+  hideContactsModal();
+  // Option 1: Auto-populate new chat modal
+  document.getElementById('newChatPhone').value = phone;
+  showNewChatModal();
+  // Option 2: Or directly start chat
+  // startNewChat();
 }
 
 function selectMethod(method) {
@@ -2841,17 +2994,47 @@ function renderConversations() {
 
   list.innerHTML = filtered.map(function(c) {
     var jid = c.jid;
+    var phone = jid.split('@')[0];
+    var isGroup = jid.includes('@g.us');
+
+    // ✅ Display name or phone number (like WhatsApp)
+    var displayName = c.pushName && c.pushName.trim() ? c.pushName : phone;
+    var contactLabel = displayName;
+
+    // ✅ Session status indicator
+    var sessionStatus = '';
+    if (!isGroup) {
+      var session = sessionManager?.getSession ? sessionManager.getSession(chatSelectedPhone) : null;
+      if (!session || !session.connected) {
+        sessionStatus = ' <span style="color:var(--danger);font-size:0.65rem;font-weight:500">◯</span>';
+      } else {
+        sessionStatus = ' <span style="color:var(--accent);font-size:0.65rem;font-weight:500">●</span>';
+      }
+    }
+
+    // Format preview message
     var preview = c.lastMsg ? (c.lastMsg.fromMe ? 'Anda: ' : '') + (c.lastMsg.text || '(media)') : '';
     var time = c.lastMsg && c.lastMsg.timestamp ? new Date(c.lastMsg.timestamp * 1000).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '';
-    var isGroup = jid.includes('@g.us');
-    var label = isGroup ? 'Grup' : jid.split('@')[0];
-    var avatar = isGroup ? '#' : (jid.split('@')[0].slice(-2) || '?');
+
+    // Avatar: show 2 last digits of phone or # for group
+    var avatar = isGroup ? '#' : (phone.slice(-2) || '?');
+
+    // Unread badge
     var unread = chatUnreadCount[jid] || 0;
     var unreadHtml = unread > 0 ? '<span class="status-badge" style="background:var(--accent);color:#fff;padding:1px 6px;font-size:0.6rem;border-radius:999px;margin-left:auto;flex-shrink:0">' + (unread > 99 ? '99+' : unread) + '</span>' : '';
-    return '<div class="chat-conv-item' + (jid === chatSelectedJid ? ' active' : '') + '" onclick="selectConversation(\'' + escapeHtml(jid) + '\')">' +
+
+    // Phone number subtitle (like WhatsApp shows number below name)
+    var phoneSubtitle = (c.pushName && c.pushName.trim()) ? '<div style="font-size:0.7rem;color:var(--text-muted);margin-top:2px">' + escapeHtml(phone) + '</div>' : '';
+
+    return '<div class="chat-conv-item' + (jid === chatSelectedJid ? ' active' : '') + '" onclick="selectConversation(\'' + escapeHtml(jid) + '\')" title="' + escapeHtml(jid) + '">' +
       '<div class="chat-conv-avatar">' + escapeHtml(avatar) + '</div>' +
       '<div class="chat-conv-info">' +
-      '<div class="chat-conv-jid">' + escapeHtml(label) + unreadHtml + '</div>' +
+      '<div class="chat-conv-jid" style="display:flex;align-items:center;gap:4px">' +
+        escapeHtml(contactLabel) +
+        sessionStatus +
+        unreadHtml +
+      '</div>' +
+      phoneSubtitle +
       '<div class="chat-conv-preview">' + escapeHtml(preview.slice(0, 60)) + '</div>' +
       '</div>' +
       '<div class="chat-conv-time" style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">' +
@@ -2987,9 +3170,42 @@ function selectConversation(jid) {
   chatSelectedJid = jid;
 
   var isGroup = jid.includes('@g.us');
-  var label = isGroup ? 'Grup: ' + escapeHtml(jid) : 'Kontak: ' + escapeHtml(jid.split('@')[0]);
+  var phone = jid.split('@')[0];
+
+  // Find conversation details untuk get pushName
+  var convData = null;
+  for (var i = 0; i < chatAllConversations.length; i++) {
+    if (chatAllConversations[i].jid === jid) {
+      convData = chatAllConversations[i];
+      break;
+    }
+  }
+
+  var displayName = '';
+  var subtitle = '';
+
+  if (isGroup) {
+    displayName = jid; // Group JID
+    subtitle = 'Grup';
+  } else {
+    // Show name if available, otherwise phone
+    if (convData && convData.pushName && convData.pushName.trim()) {
+      displayName = convData.pushName;
+      subtitle = phone;
+    } else {
+      displayName = phone;
+      subtitle = 'Kontak';
+    }
+  }
+
   var typeLabel = isGroup ? 'Group' : 'Personal';
-  document.getElementById('chatMainHeader').innerHTML = label + ' <span class="conv-type">' + typeLabel + '</span>';
+  document.getElementById('chatMainHeader').innerHTML =
+    '<div style="flex:1">' +
+      '<div style="font-weight:600;font-size:0.9rem;color:var(--text-primary)">' + escapeHtml(displayName) + '</div>' +
+      '<div style="font-size:0.75rem;color:var(--text-muted);margin-top:2px">' + escapeHtml(subtitle) + '</div>' +
+    '</div>' +
+    '<span class="conv-type">' + typeLabel + '</span>';
+
   document.getElementById('chatInputArea').style.display = 'flex';
   document.getElementById('chatInput').focus();
 
