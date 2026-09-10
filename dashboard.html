@@ -2714,6 +2714,7 @@ function loadChatSessions() {
       var sel = document.getElementById('chatSession');
       var connected = sessions.filter(function(s) { return s.connected; });
       var prev = sel.value;
+
       if (connected.length === 0) {
         sel.innerHTML = '<option value="">-- tidak ada session terhubung --</option>';
         // Auto-reset saat tidak ada session
@@ -2721,17 +2722,24 @@ function loadChatSessions() {
         chatSelectedJid = null;
         document.getElementById('chatMainHeader').innerHTML = '<span style="color:var(--text-muted)">Tidak ada session terhubung</span>';
         document.getElementById('chatInputArea').style.display = 'none';
+        document.getElementById('chatConvList').innerHTML = '<div class="chat-empty-state" style="padding:24px"><p style="font-size:0.78rem">Tidak ada session terhubung. Pair akun WhatsApp terlebih dahulu.</p></div>';
       } else {
         sel.innerHTML = connected.map(function(s) {
           return '<option value="' + s.phone + '">' + s.phone + ' ' + (s.jid ? '- ' + escapeHtml(s.jid) : '') + '</option>';
         }).join('');
+
         // Retain previous selection jika masih ada
         if (prev && sel.querySelector('option[value="' + prev + '"]')) {
           sel.value = prev;
-        } else {
-          // Reset ke empty
-          chatSelectedPhone = null;
-          chatSelectedJid = null;
+        } else if (connected.length > 0) {
+          // Default pilih yang pertama (atau tetap prev jika empty)
+          sel.value = connected[0].phone;
+          prev = sel.value;
+        }
+
+        // Trigger loadConversations untuk session yang dipilih
+        if (prev) {
+          loadConversations();
         }
       }
     })
@@ -2861,9 +2869,10 @@ function filterConversations() {
 }
 
 function deleteConversation(jid) {
-  if (!chatSelectedPhone) return;
+  var phone = chatSelectedPhone || document.getElementById('chatSession').value;
+  if (!phone) return;
   showConfirmModal('Hapus semua pesan dalam percakapan ini?', function() {
-    apiFetch('/api/chat/conversations/' + encodeURIComponent(chatSelectedPhone) + '/' + encodeURIComponent(jid), { method: 'DELETE' })
+    apiFetch('/api/chat/conversations/' + encodeURIComponent(phone) + '/' + encodeURIComponent(jid), { method: 'DELETE' })
       .then(function(r) { return r.json(); })
       .then(function(data) {
         if (data.success) {
@@ -2886,10 +2895,14 @@ function deleteConversation(jid) {
 
 // === NEW CHAT MODAL ===
 function showNewChatModal() {
-  if (!chatSelectedPhone) {
+  var phone = document.getElementById('chatSession').value;
+  if (!phone) {
     toast('error', 'Pilih session bot terlebih dahulu');
     return;
   }
+  // Set selected phone untuk consistency
+  chatSelectedPhone = phone;
+
   document.getElementById('newChatModal').classList.add('open');
   document.getElementById('newChatPhone').value = '';
   document.getElementById('newChatResult').style.display = 'none';
@@ -2899,13 +2912,16 @@ function hideNewChatModal() {
   document.getElementById('newChatModal').classList.remove('open');
 }
 function startNewChat() {
-  var phone = chatSelectedPhone;
+  var phone = document.getElementById('chatSession').value;
   var input = document.getElementById('newChatPhone');
   var to = input.value.trim();
 
   if (!phone) return toast('error', 'Session tidak dipilih');
   if (!to) return toast('error', 'Masukkan nomor tujuan');
   if (!/^\d{8,15}$/.test(to)) return toast('error', 'Format nomor: 8-15 digit angka (contoh: 6281234567890)');
+
+  // Update global state
+  chatSelectedPhone = phone;
 
   var btn = document.getElementById('newChatBtn');
   btn.disabled = true;
@@ -3055,7 +3071,7 @@ function appendChatMessage(msg) {
 }
 
 function sendChatMessage() {
-  var phone = chatSelectedPhone;
+  var phone = chatSelectedPhone || document.getElementById('chatSession').value;
   var jid = chatSelectedJid;
   var input = document.getElementById('chatInput');
   var btn = document.querySelector('.chat-input-area button');
