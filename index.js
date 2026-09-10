@@ -125,8 +125,8 @@ function buildWebhookPayload(event, data) {
 }
 
 // Kirim payload ke URL webhook dengan timeout + retry otomatis.
-// Mengembalikan { statusCode, ok } — tidak pernah throw untuk kegagalan HTTP,
-// hanya throw untuk error non-HTTP setelah semua retry habis.
+// Respons HTTP apa pun (2xx/4xx/5xx) dikembalikan sebagai { statusCode, ok } —
+// hanya error jaringan (koneksi gagal, timeout) yang throw setelah semua retry habis.
 async function postWebhook(url, payload, event, options = {}) {
   const { timeoutMs = WEBHOOK_TIMEOUT_MS, retries = WEBHOOK_RETRIES, retryDelayMs = WEBHOOK_RETRY_DELAY_MS } = options
   const secret = getEffectiveWebhookSecret()
@@ -145,6 +145,7 @@ async function postWebhook(url, payload, event, options = {}) {
   if (token) headers['X-Webhook-Token'] = token
 
   let lastErr = null
+  let lastStatusCode = 0
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (attempt > 0) {
       await new Promise((r) => setTimeout(r, retryDelayMs * Math.pow(2, attempt - 1)))
@@ -160,6 +161,7 @@ async function postWebhook(url, payload, event, options = {}) {
         return { statusCode: status, ok: true }
       }
       lastErr = new Error(`HTTP ${status}`)
+      lastStatusCode = status
       if (attempt < retries) {
         emitLog('warn', `[Webhook] ${event}: HTTP ${status}, retry ${attempt + 1}/${retries}`)
       }
@@ -171,6 +173,8 @@ async function postWebhook(url, payload, event, options = {}) {
       }
     }
   }
+  // Ada respons HTTP non-2xx: kembalikan hasilnya, caller yang memutuskan.
+  if (lastStatusCode) return { statusCode: lastStatusCode, ok: false }
   throw lastErr || new Error('Webhook delivery failed')
 }
 
@@ -1350,7 +1354,12 @@ app.post('/api/webhook-test', requireAuth, async (req, res) => {
     const { statusCode, ok } = await postWebhook(url, testPayload, 'test')
     recordWebhookDelivery('test', statusCode, ok ? 'success' : 'error', ok ? null : `HTTP ${statusCode}`)
     if (!ok) {
-      return res.status(502).json({ error: `Endpoint merespons HTTP ${statusCode}`, success: false, statusCode })
+      const hint = statusCode === 404
+        ? '404 dari n8n = webhook tidak terdaftar. Kemungkinan: workflow belum di-Active (toggle kanan atas), atau path di Production URL tidak cocok. "Listen for test event" hanya menghidupkan Test URL, bukan Production URL.'
+        : (statusCode === 401 || statusCode === 403
+          ? 'Endpoint menolak request (401/403). Jika memakai Header Auth di n8n, pastikan Name/Value X-Webhook-Token sama persis dengan yang dikonfigurasi di waBaileys.'
+          : `Endpoint merespons HTTP ${statusCode}. Pastikan workflow n8n aktif dan path webhook benar.`)
+      return res.status(502).json({ error: `Endpoint merespons HTTP ${statusCode}`, success: false, statusCode, hint })
     }
     res.json({
       success: true,

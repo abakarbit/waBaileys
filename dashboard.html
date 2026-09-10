@@ -2435,6 +2435,12 @@ function switchTab(tab) {
   document.querySelectorAll('.tab-content').forEach(function(t) {
     t.classList.toggle('active', t.id === 'tab' + tab.charAt(0).toUpperCase() + tab.slice(1));
   });
+
+  // Cleanup SSE ketika meninggalkan chat tab
+  if (tab !== 'chat' && chatEvtSource) {
+    closeChatEventSource();
+  }
+
   if (tab === 'webhook') {
     loadWebhookConfig();
     refreshWebhookLog();
@@ -2690,6 +2696,15 @@ var chatSelectedJid = null;
 var chatEvtSource = null;
 var chatAllConversations = [];
 var chatUnreadCount = {};
+var chatLoadingConversations = false;
+var chatPendingMessages = {}; // untuk tracking message yang incoming
+
+function closeChatEventSource() {
+  if (chatEvtSource) {
+    try { chatEvtSource.close(); } catch(e) {}
+    chatEvtSource = null;
+  }
+}
 
 function loadChatSessions() {
   apiFetch('/api/sessions')
@@ -2701,20 +2716,36 @@ function loadChatSessions() {
       var prev = sel.value;
       if (connected.length === 0) {
         sel.innerHTML = '<option value="">-- tidak ada session terhubung --</option>';
+        // Auto-reset saat tidak ada session
+        chatSelectedPhone = null;
+        chatSelectedJid = null;
+        document.getElementById('chatMainHeader').innerHTML = '<span style="color:var(--text-muted)">Tidak ada session terhubung</span>';
+        document.getElementById('chatInputArea').style.display = 'none';
       } else {
         sel.innerHTML = connected.map(function(s) {
           return '<option value="' + s.phone + '">' + s.phone + ' ' + (s.jid ? '- ' + escapeHtml(s.jid) : '') + '</option>';
         }).join('');
-      }
-      if (prev && sel.querySelector('option[value="' + prev + '"]')) {
-        sel.value = prev;
+        // Retain previous selection jika masih ada
+        if (prev && sel.querySelector('option[value="' + prev + '"]')) {
+          sel.value = prev;
+        } else {
+          // Reset ke empty
+          chatSelectedPhone = null;
+          chatSelectedJid = null;
+        }
       }
     })
-    .catch(function() {});
+    .catch(function(err) {
+      toast('error', 'Gagal memuat session: ' + err.message);
+    });
 }
 
 function loadConversations() {
   var phone = document.getElementById('chatSession').value;
+
+  // Cegah multiple concurrent loads
+  if (chatLoadingConversations) return;
+
   chatSelectedPhone = phone;
   chatSelectedJid = null;
   document.getElementById('chatMainHeader').innerHTML = '<span style="color:var(--text-muted)">Pilih percakapan dari sidebar</span>';
@@ -2723,42 +2754,62 @@ function loadConversations() {
 
   if (!phone) {
     document.getElementById('chatConvList').innerHTML = '<div class="chat-empty-state" style="padding:24px"><p style="font-size:0.78rem">Pilih session bot untuk melihat percakapan</p></div>';
-    if (chatEvtSource) { chatEvtSource.close(); chatEvtSource = null; }
+    closeChatEventSource();
+    chatUnreadCount = {};
     return;
   }
 
-  // Start SSE for real-time
-  if (chatEvtSource) chatEvtSource.close();
+  // Close old SSE connection first
+  closeChatEventSource();
+  chatPendingMessages = {};
+
+  // Start SSE for real-time AFTER fetching data
   chatEvtSource = apiEventSource('/api/chat/stream');
+  chatEvtSource.onerror = function() {
+    closeChatEventSource();
+  };
   chatEvtSource.onmessage = function(e) {
     try {
       var data = JSON.parse(e.data);
+      // Only process messages from current selected phone
       if (data.phone === chatSelectedPhone) {
-        loadConversations(); // refresh sidebar
+        // Track incoming message untuk avoid duplikasi
+        var msgKey = data.jid + '|' + data.id;
+        if (chatPendingMessages[msgKey]) return; // Skip duplicate
+        chatPendingMessages[msgKey] = true;
+
         if (data.jid === chatSelectedJid) {
+          // Message ke current conversation
           appendChatMessage(data);
         } else {
-          // Increment unread for this conversation
+          // Message ke conversation lain — update unread
           if (!chatUnreadCount[data.jid]) chatUnreadCount[data.jid] = 0;
           chatUnreadCount[data.jid]++;
           renderConversations();
         }
       }
-    } catch(err) {}
+    } catch(err) {
+      console.error('Chat SSE error:', err);
+    }
   };
 
   // Fetch conversations
+  chatLoadingConversations = true;
   apiFetch('/api/chat/conversations/' + encodeURIComponent(phone))
     .then(function(r) { return r.json(); })
     .then(function(data) {
       chatAllConversations = data.conversations || [];
       renderConversations();
     })
-    .catch(function() {});
+    .catch(function(err) {
+      document.getElementById('chatConvList').innerHTML = '<div class="chat-empty-state" style="padding:24px"><p style="font-size:0.78rem;color:var(--danger)">Gagal memuat percakapan</p></div>';
+    })
+    .finally(function() {
+      chatLoadingConversations = false;
+    });
 }
 
 function renderConversations() {
-  var phone = document.getElementById('chatSession').value;
   var list = document.getElementById('chatConvList');
   if (chatAllConversations.length === 0) {
     list.innerHTML = '<div class="chat-empty-state" style="padding:24px"><p style="font-size:0.78rem">Belum ada percakapan. Mulai chat baru untuk memulai.</p></div>';
@@ -2774,6 +2825,12 @@ function renderConversations() {
       return jidLower.indexOf(searchQuery) !== -1 || nameLower.indexOf(searchQuery) !== -1;
     });
   }
+
+  if (filtered.length === 0) {
+    list.innerHTML = '<div class="chat-empty-state" style="padding:24px"><p style="font-size:0.78rem">Tidak ada percakapan yang cocok</p></div>';
+    return;
+  }
+
   list.innerHTML = filtered.map(function(c) {
     var jid = c.jid;
     var preview = c.lastMsg ? (c.lastMsg.fromMe ? 'Anda: ' : '') + (c.lastMsg.text || '(media)') : '';
@@ -2783,7 +2840,7 @@ function renderConversations() {
     var avatar = isGroup ? '#' : (jid.split('@')[0].slice(-2) || '?');
     var unread = chatUnreadCount[jid] || 0;
     var unreadHtml = unread > 0 ? '<span class="status-badge" style="background:var(--accent);color:#fff;padding:1px 6px;font-size:0.6rem;border-radius:999px;margin-left:auto;flex-shrink:0">' + (unread > 99 ? '99+' : unread) + '</span>' : '';
-    return '<div class="chat-conv-item' + (jid === chatSelectedJid ? ' active' : '') + '" onclick="selectConversation(\'' + jid + '\')">' +
+    return '<div class="chat-conv-item' + (jid === chatSelectedJid ? ' active' : '') + '" onclick="selectConversation(\'' + escapeHtml(jid) + '\')">' +
       '<div class="chat-conv-avatar">' + escapeHtml(avatar) + '</div>' +
       '<div class="chat-conv-info">' +
       '<div class="chat-conv-jid">' + escapeHtml(label) + unreadHtml + '</div>' +
@@ -2791,7 +2848,7 @@ function renderConversations() {
       '</div>' +
       '<div class="chat-conv-time" style="display:flex;flex-direction:column;align-items:flex-end;gap:4px">' +
       '<span>' + time + '</span>' +
-      '<button class="btn btn-ghost" onclick="event.stopPropagation();deleteConversation(\'' + jid + '\')" style="padding:2px 6px;font-size:0.6rem;color:var(--text-muted)" title="Hapus percakapan">' +
+      '<button class="btn btn-ghost" onclick="event.stopPropagation();deleteConversation(\'' + escapeHtml(jid) + '\')" style="padding:2px 6px;font-size:0.6rem;color:var(--text-muted)" title="Hapus percakapan">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width:12px;height:12px"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>' +
       '</button>' +
       '</div>' +
@@ -2819,9 +2876,11 @@ function deleteConversation(jid) {
             document.getElementById('chatMessages').innerHTML = '<div class="chat-empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><p>Pilih percakapan</p></div>';
           }
           loadConversations();
+        } else {
+          toast('error', data.error || 'Gagal menghapus percakapan');
         }
       })
-      .catch(function(e) { toast('error', e.message); });
+      .catch(function(e) { toast('error', 'Error: ' + e.message); });
   }, 'Hapus Percakapan', 'trash', 'Hapus');
 }
 
@@ -2841,14 +2900,18 @@ function hideNewChatModal() {
 }
 function startNewChat() {
   var phone = chatSelectedPhone;
-  var to = document.getElementById('newChatPhone').value.trim();
+  var input = document.getElementById('newChatPhone');
+  var to = input.value.trim();
+
   if (!phone) return toast('error', 'Session tidak dipilih');
   if (!to) return toast('error', 'Masukkan nomor tujuan');
-  if (!/^\d+$/.test(to)) return toast('error', 'Nomor hanya boleh berisi angka');
+  if (!/^\d{8,15}$/.test(to)) return toast('error', 'Format nomor: 8-15 digit angka (contoh: 6281234567890)');
 
   var btn = document.getElementById('newChatBtn');
   btn.disabled = true;
-  btn.innerHTML = '<div class="spinner" style="width:16px;height:16px;border:2px solid rgba(255,255,255,0.3);border-top-color:#ffffff;border-radius:50%;animation:spin 0.7s linear infinite;margin:0"></div> Memvalidasi...';
+  var origHtml = btn.innerHTML;
+  btn.innerHTML = '<div class="spinner" style="width:14px;height:14px;border:2px solid rgba(255,255,255,0.3);border-top-color:#ffffff;border-radius:50%;animation:spin 0.7s linear infinite;margin:0"></div> Validasi...';
+
   var result = document.getElementById('newChatResult');
   result.style.display = 'none';
 
@@ -2857,67 +2920,94 @@ function startNewChat() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phone: phone, to: to })
   })
-  .then(function(r) { return r.json(); })
+  .then(function(r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  })
   .then(function(data) {
-    if (data.success) {
-      result.style.display = 'block';
-      result.className = '';
+    result.style.display = 'block';
+    if (data.success && data.jid) {
       result.style.background = 'var(--accent-dim)';
       result.style.border = '1px solid rgba(0,168,132,0.15)';
       result.style.color = 'var(--accent)';
-      result.innerHTML = '✓ Nomor terdaftar di WhatsApp. Buka chat: <strong>' + escapeHtml(data.jid) + '</strong>';
-      // Automatically select this conversation
-      hideNewChatModal();
-      chatSelectedJid = data.jid;
-      selectConversation(data.jid);
-      toast('success', 'Chat dimulai dengan ' + to);
+      result.innerHTML = '✓ Nomor terdaftar. Membuka chat...';
+      // Auto-close modal dan buka conversation
+      setTimeout(function() {
+        hideNewChatModal();
+        input.value = '';
+        chatSelectedJid = data.jid;
+        selectConversation(data.jid);
+        toast('success', 'Chat dengan ' + to + ' berhasil dimulai');
+      }, 300);
     } else {
-      result.style.display = 'block';
-      result.className = '';
       result.style.background = 'var(--danger-dim)';
       result.style.border = '1px solid rgba(234,0,56,0.15)';
       result.style.color = '#b3002b';
-      result.innerHTML = (data.exists === false) ? '✗ Nomor tidak terdaftar di WhatsApp' : '✗ ' + escapeHtml(data.error);
+      if (data.exists === false) {
+        result.innerHTML = '✗ Nomor ' + escapeHtml(to) + ' tidak terdaftar di WhatsApp';
+      } else {
+        result.innerHTML = '✗ ' + escapeHtml(data.error || 'Gagal memvalidasi nomor');
+      }
     }
   })
   .catch(function(e) {
     result.style.display = 'block';
     result.style.background = 'var(--danger-dim)';
+    result.style.border = '1px solid rgba(234,0,56,0.15)';
     result.style.color = '#b3002b';
     result.innerHTML = '✗ ' + escapeHtml(e.message);
   })
   .finally(function() {
     btn.disabled = false;
-    btn.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="width:16px;height:16px"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg> Mulai Chat';
+    btn.innerHTML = origHtml;
   });
 }
 
 function selectConversation(jid) {
-  // Clear unread for this conversation
+  if (!chatSelectedPhone || !jid) return;
+
+  // Clear unread untuk conversation ini
   delete chatUnreadCount[jid];
-
   chatSelectedJid = jid;
-  var isGroup = jid.includes('@g.us');
-  var label = isGroup ? 'Grup: ' + jid : 'Kontak: ' + jid.split('@')[0];
-  var typeLabel = isGroup ? 'Group' : 'Personal';
-  document.getElementById('chatMainHeader').innerHTML = escapeHtml(label) + ' <span class="conv-type">' + typeLabel + '</span>';
-  document.getElementById('chatInputArea').style.display = 'flex';
 
-  // Load messages
+  var isGroup = jid.includes('@g.us');
+  var label = isGroup ? 'Grup: ' + escapeHtml(jid) : 'Kontak: ' + escapeHtml(jid.split('@')[0]);
+  var typeLabel = isGroup ? 'Group' : 'Personal';
+  document.getElementById('chatMainHeader').innerHTML = label + ' <span class="conv-type">' + typeLabel + '</span>';
+  document.getElementById('chatInputArea').style.display = 'flex';
+  document.getElementById('chatInput').focus();
+
+  // Clear message container dan show loading
+  var container = document.getElementById('chatMessages');
+  container.innerHTML = '<div class="chat-empty-state"><div class="spinner" style="width:30px;height:30px;border:3px solid var(--border);border-top-color:var(--accent);border-radius:50%;animation:spin 0.8s linear infinite;margin-bottom:12px"></div><p>Memuat pesan...</p></div>';
+
+  // Load messages dengan error handling
   apiFetch('/api/chat/messages/' + encodeURIComponent(chatSelectedPhone) + '?jid=' + encodeURIComponent(jid) + '&limit=100')
-    .then(function(r) { return r.json(); })
+    .then(function(r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
     .then(function(data) {
+      // Jika user sudah berpindah, skip update
+      if (chatSelectedJid !== jid) return;
+
       var msgs = data.messages || [];
-      var container = document.getElementById('chatMessages');
       if (msgs.length === 0) {
         container.innerHTML = '<div class="chat-empty-state"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><p>Tulis pesan pertama</p></div>';
         return;
       }
       container.innerHTML = '';
       msgs.forEach(appendChatMessage);
-      container.scrollTop = container.scrollHeight;
+      // Scroll ke bawah dengan delay untuk ensure render
+      setTimeout(function() {
+        container.scrollTop = container.scrollHeight;
+      }, 50);
     })
-    .catch(function() {});
+    .catch(function(err) {
+      if (chatSelectedJid === jid) {
+        container.innerHTML = '<div class="chat-empty-state"><p style="color:var(--danger);font-size:0.82rem">Gagal memuat pesan: ' + escapeHtml(err.message) + '</p></div>';
+      }
+    });
 
   // Update sidebar active state
   renderConversations();
@@ -2926,7 +3016,9 @@ function selectConversation(jid) {
 
 function appendChatMessage(msg) {
   var container = document.getElementById('chatMessages');
-  // Remove empty state if present
+  if (!container) return;
+
+  // Remove empty state jika ada
   var empty = container.querySelector('.chat-empty-state');
   if (empty) container.innerHTML = '';
 
@@ -2934,57 +3026,109 @@ function appendChatMessage(msg) {
   var time = msg.timestamp ? new Date(msg.timestamp * 1000).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '';
   var text = msg.text || '';
   var msgType = msg.msgType || 'text';
-  var typeLabel = msgType !== 'conversation' && msgType !== 'extendedTextMessage' ? msgType : '';
+  var typeLabel = msgType !== 'conversation' && msgType !== 'extendedTextMessage' && msgType !== 'text' ? msgType : '';
 
   var div = document.createElement('div');
   div.className = 'chat-msg ' + (isOutgoing ? 'outgoing' : 'incoming');
-  div.innerHTML = '<div>' + escapeHtml(text) + '</div>' +
-    '<div class="' + (isOutgoing ? 'chat-msg-outgoing-meta' : '') + '">' +
-    (typeLabel ? '<span class="chat-msg-type">' + typeLabel + '</span>' : '') +
-    '<span class="chat-msg-time">' + time + '</span>' +
+
+  var metaClass = isOutgoing ? 'chat-msg-outgoing-meta' : '';
+  var timeElement = '<span class="chat-msg-time">' + escapeHtml(time) + '</span>';
+  var typeElement = typeLabel ? '<span class="chat-msg-type">' + escapeHtml(typeLabel) + '</span>' : '';
+
+  div.innerHTML = '<div style="word-break:break-word;white-space:pre-wrap">' + escapeHtml(text) + '</div>' +
+    '<div class="' + metaClass + '">' +
+    typeElement +
+    timeElement +
     '</div>';
+
   container.appendChild(div);
-  container.scrollTop = container.scrollHeight;
+
+  // Auto-scroll ke bawah dengan debounce
+  var currentScroll = container.scrollTop;
+  var maxScroll = container.scrollHeight - container.clientHeight;
+  // Scroll jika sudah near bottom atau jika message outgoing
+  if (currentScroll >= maxScroll - 50 || isOutgoing) {
+    setTimeout(function() {
+      container.scrollTop = container.scrollHeight;
+    }, 0);
+  }
 }
 
 function sendChatMessage() {
   var phone = chatSelectedPhone;
   var jid = chatSelectedJid;
   var input = document.getElementById('chatInput');
-  var text = input.value.trim();
-  if (!phone || !jid) return toast('error', 'Pilih session dan percakapan');
-  if (!text) return toast('error', 'Ketik pesan');
+  var btn = document.querySelector('.chat-input-area button');
 
+  if (!phone) return toast('error', 'Session tidak dipilih');
+  if (!jid) return toast('error', 'Percakapan tidak dipilih');
+
+  var text = input.value.trim();
+  if (!text) {
+    input.focus();
+    return;
+  }
+
+  if (text.length > 65536) return toast('error', 'Pesan terlalu panjang (max 65536 karakter)');
+
+  // Disable input untuk prevent double-send
   input.disabled = true;
+  if (btn) btn.disabled = true;
+
   apiFetch('/api/send', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ phone: phone, to: jid, type: 'text', message: text })
   })
-  .then(function(r) { return r.json(); })
+  .then(function(r) {
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return r.json();
+  })
   .then(function(data) {
     if (data.success) {
+      // Clear input
       input.value = '';
       // Append optimistically
       appendChatMessage({
         fromMe: true,
         text: text,
         msgType: 'text',
+        id: data.id,
         timestamp: Math.floor(Date.now() / 1000),
         phone: phone,
         jid: jid,
       });
-      loadConversations(); // refresh sidebar
+      // Refresh sidebar for updated timestamp
+      setTimeout(function() {
+        if (chatSelectedPhone === phone) {
+          loadConversations();
+        }
+      }, 100);
     } else {
-      toast('error', data.error || 'Gagal mengirim');
+      var errorMsg = data.error || 'Gagal mengirim pesan';
+      if (data.code === 463) {
+        errorMsg = 'Akun dibatasi atau kontak memblokir. Coba pairing ulang.';
+      }
+      toast('error', errorMsg);
     }
   })
-  .catch(function(e) { toast('error', e.message); })
-  .finally(function() { input.disabled = false; input.focus(); });
+  .catch(function(e) {
+    toast('error', 'Error: ' + e.message);
+  })
+  .finally(function() {
+    input.disabled = false;
+    if (btn) btn.disabled = false;
+    input.focus();
+  });
 }
 
 // === INIT ===
 updateUserInfo();
+
+// === CLEANUP ON UNLOAD ===
+window.addEventListener('beforeunload', function() {
+  closeChatEventSource();
+});
 
 // === KEYBOARD SHORTCUTS ===
 document.addEventListener('keydown', function(e) {
@@ -2995,9 +3139,15 @@ document.addEventListener('keydown', function(e) {
     if (document.getElementById('confirmModal').classList.contains('open')) hideConfirmModal();
     if (document.getElementById('settingsModal').classList.contains('open')) hideSettings();
   }
-  // Ctrl+Enter or Cmd+Enter: send chat message
+  // Enter in chat input: send (unless Shift held for multiline)
+  if (e.key === 'Enter' && !e.shiftKey && document.getElementById('chatInput') === document.activeElement) {
+    e.preventDefault();
+    sendChatMessage();
+  }
+  // Ctrl+Enter or Cmd+Enter: always send chat message
   if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
     if (document.getElementById('chatInput') === document.activeElement) {
+      e.preventDefault();
       sendChatMessage();
     }
   }
