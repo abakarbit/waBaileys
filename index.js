@@ -1532,25 +1532,50 @@ app.get('/', (req, res) => {
 // ===== START =====
 async function restoreExistingSessions() {
   try {
-    if (!fs.existsSync(AUTH_BASE)) return
+    if (!fs.existsSync(AUTH_BASE)) {
+      emitLog('info', `No auth folder found at ${AUTH_BASE}`)
+      return
+    }
+
     const dirs = fs.readdirSync(AUTH_BASE)
+    if (dirs.length === 0) {
+      emitLog('info', `Auth folder empty. No sessions to restore.`)
+      return
+    }
+
     let restored = 0
+    let skipped = 0
+    let invalid = 0
+
     for (const name of dirs) {
       const credsPath = path.join(AUTH_BASE, name, 'creds.json')
-      if (!fs.existsSync(credsPath)) continue
+      if (!fs.existsSync(credsPath)) {
+        skipped++
+        continue
+      }
+
       try {
         const creds = JSON.parse(fs.readFileSync(credsPath, 'utf8'))
         if (creds.registered) {
           await sessionManager.startSession(name)
           restored++
+          emitLog('info', `✓ Session restored: ${name}`)
+        } else {
+          invalid++
+          emitLog('warn', `⚠️  Session not registered: ${name} (needs re-pairing)`)
         }
       } catch (e) {
-        // skip corrupted creds
+        invalid++
+        emitLog('error', `✗ Invalid creds.json for ${name}: ${e.message}`)
       }
     }
-    if (restored > 0) emitLog('info', `Restored ${restored} WhatsApp session(s) from disk`)
+
+    emitLog('info', `Session restore summary: ${restored} restored, ${invalid} invalid, ${skipped} skipped`)
+    if (restored === 0 && dirs.length > 0) {
+      emitLog('warn', `⚠️  No valid sessions restored. Check auth folder permissions or re-pair.`)
+    }
   } catch (e) {
-    emitLog('warn', `Session restore: ${e.message}`)
+    emitLog('error', `Session restore failed: ${e.message}`)
   }
 }
 
@@ -1565,6 +1590,13 @@ app.listen(PORT, '0.0.0.0', async () => {
   emitLog('info', `Webhook: ${WEBHOOK_URL ? '[TERKONFIGURASI]' : '[TIDAK ADA]'}`)
   if (WEBHOOK_TOKEN) emitLog('info', `Webhook token: [TERKONFIGURASI] (dikirim sebagai X-Webhook-Token)`)
   emitLog('info', `Webhook delivery: timeout ${WEBHOOK_TIMEOUT_MS}ms, retry ${WEBHOOK_RETRIES}x`)
+
+  // Log session storage location untuk debugging
+  const authExists = fs.existsSync(AUTH_BASE)
+  emitLog('info', `Auth storage: ${AUTH_BASE} (${authExists ? 'ada' : 'tidak ada'})`)
+  if (!authExists) {
+    emitLog('warn', `⚠️  Auth folder tidak ditemukan. Akan dibuat saat pairing pertama.`)
+  }
 
   // Restore session WhatsApp yang sudah pernah dipair
   await restoreExistingSessions()
