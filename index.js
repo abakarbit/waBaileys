@@ -725,6 +725,14 @@ function emitChatEvent(msgData) {
 // ===== EXPRESS APP =====
 const app = express()
 
+// Serve static files secara eksplisit untuk folder /assets
+app.use('/assets', express.static(path.join(__dirname, 'assets'), {
+  setHeaders: (res, filepath) => {
+    if (filepath.endsWith('.css')) res.setHeader('Content-Type', 'text/css')
+    else if (filepath.endsWith('.js')) res.setHeader('Content-Type', 'application/javascript')
+  }
+}))
+
 // Trust proxy — agar req.ip akurat di belakang reverse proxy
 if (TRUST_PROXY) {
   const hops = parseInt(TRUST_PROXY) || 1
@@ -809,9 +817,14 @@ setInterval(() => {
 }, 60 * 60 * 1000)
 
 // ===== AUTH MIDDLEWARE ====
-// Support: Authorization: Bearer <key> atau X-API-Key: <key>
-// Untuk session dashboard: Authorization: Bearer <session_token>
+// Support: Authorization: Bearer *** atau X-API-Key: ***
+// Untuk session dashboard: Authorization: Bearer ***
 function requireAuth(req, res, next) {
+  // Allow public assets without auth
+  if (req.path.startsWith('/assets/')) {
+    return next()
+  }
+
   const auth = req.headers.authorization || ''
   const apiKeyHeader = req.headers['x-api-key'] || ''
   const queryKey = req.query.token || ''

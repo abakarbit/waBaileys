@@ -1179,62 +1179,161 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
   padding: 2px 8px;
   border-radius: 999px;
 }
+/* === CHAT SECTION (WhatsApp Web Style) === */
 .chat-messages {
   flex: 1;
   overflow-y: auto;
-  padding: 16px 18px;
+  padding: 16px 24px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  background: #f7f8fa;
+  gap: 2px;
+  background: linear-gradient(to bottom, #f0f0f0, #efefef);
 }
+
+[data-theme="dark"] .chat-messages {
+  background: linear-gradient(to bottom, #0a1419, #0d161f);
+}
+
+.msg-date-separator {
+  text-align: center;
+  padding: 12px 0;
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin: 16px 0 8px;
+  position: relative;
+}
+
+.msg-date-separator::before,
+.msg-date-separator::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 40%;
+  height: 1px;
+  background: var(--border);
+}
+
+.msg-date-separator::before { left: 0; }
+.msg-date-separator::after { right: 0; }
+
 .chat-msg {
-  max-width: 75%;
-  padding: 10px 14px;
-  border-radius: var(--radius-md);
+  width: fit-content;
+  max-width: 60%;
+  padding: 8px 12px;
+  border-radius: 18px;
   font-size: 0.82rem;
-  line-height: 1.45;
+  line-height: 1.4;
   word-break: break-word;
   position: relative;
-  animation: msgIn 0.2s ease-out;
+  animation: msgIn 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
+
 @keyframes msgIn {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; transform: translateY(4px) scale(0.95); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
 }
+
 .chat-msg.incoming {
   align-self: flex-start;
-  background: #fff;
-  border: 1px solid var(--border);
-  color: var(--text-primary);
+  background: #e5e5ea;
+  color: #000;
   border-bottom-left-radius: 4px;
+  margin-left: 8px;
 }
+
+[data-theme="dark"] .chat-msg.incoming {
+  background: #262d31;
+  color: #e9edef;
+}
+
 .chat-msg.outgoing {
   align-self: flex-end;
-  background: var(--accent);
-  color: #ffffff;
+  background: #dcf8c6;
+  color: #000;
   border-bottom-right-radius: 4px;
+  margin-right: 8px;
 }
+
+[data-theme="dark"] .chat-msg.outgoing {
+  background: #056162;
+  color: #e9edef;
+}
+
 .chat-msg-outgoing-meta {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
-  margin-top: 4px;
+  gap: 4px;
+  margin-top: 2px;
 }
+
 .chat-msg-time {
-  font-size: 0.6rem;
+  font-size: 0.65rem;
   opacity: 0.7;
 }
-.chat-msg-type {
-  font-size: 0.6rem;
-  opacity: 0.6;
-  background: rgba(255,255,255,0.15);
-  padding: 1px 6px;
-  border-radius: 4px;
+
+.chat-msg-status {
+  width: 14px;
+  height: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #0084ff;
 }
-.chat-msg.incoming .chat-msg-time { color: var(--text-muted); }
-.chat-msg.incoming .chat-msg-type { background: var(--bg-input); color: var(--text-muted); }
+
+.chat-msg:hover .msg-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.msg-actions {
+  position: absolute;
+  top: -32px;
+  right: 0;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  display: flex;
+  gap: 2px;
+  padding: 4px 6px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+  box-shadow: 0 2px 16px rgba(0,0,0,0.15);
+  z-index: 10;
+}
+
+.msg-action-btn {
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+}
+
+.msg-action-btn:hover { background: var(--bg-elevated); }
+
+.typing-bubble {
+  align-self: flex-start !important;
+  background: #e5e5ea !important;
+  min-width: 40px !important;
+  padding: 10px 14px !important;
+  border-bottom-left-radius: 4px !important;
+}
+
+[data-theme="dark"] .typing-bubble { background: #262d31 !important; }
 .chat-empty-state {
   text-align: center;
   padding: 48px 24px;
@@ -1282,6 +1381,7 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
   .nav-tab span.nav-label { display: none; }
 }
 </style>
+<link rel="stylesheet" href="/assets/chat-wa-style.css">
 </head>
 <body>
 
@@ -3270,47 +3370,79 @@ function selectConversation(jid) {
   document.getElementById('chatSearch').value = '';
 }
 
-function appendChatMessage(msg) {
+// === WHATSAPP-LIKE CHAT ENHANCEMENTS ===
+var lastMessageDate = null;
+var STATUS_ICONS = { sending: '⏱', sent: '✓', delivered: '✓✓', read: '✓✓' };
+
+function formatMessageTime(timestamp) {
+  var date = new Date(timestamp * 1000 || timestamp);
+  return date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+}
+
+function formatMessageDate(timestamp) {
+  var date = new Date(timestamp * 1000 || timestamp);
+  var today = new Date();
+  var yesterday = new Date(today);
+  yesterday.setDate(yesterday.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Hari ini';
+  if (date.toDateString() === yesterday.toDateString()) return 'Kemarin';
+  return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+function appendChatMessage(msg, isOptimistic) {
   var container = document.getElementById('chatMessages');
   if (!container) return;
 
-  // Remove empty state jika ada
   var empty = container.querySelector('.chat-empty-state');
   if (empty) container.innerHTML = '';
 
   var isOutgoing = msg.fromMe;
-  var time = msg.timestamp ? new Date(msg.timestamp * 1000).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }) : '';
+  var timestamp = msg.timestamp ? msg.timestamp * 1000 : Date.now();
+  var time = formatMessageTime(timestamp);
+  var dateStr = formatMessageDate(timestamp);
   var text = msg.text || '';
-  var msgType = msg.msgType || 'text';
-  var typeLabel = msgType !== 'conversation' && msgType !== 'extendedTextMessage' && msgType !== 'text' ? msgType : '';
+  var msgId = msg.id || Math.random().toString(36);
 
-  var div = document.createElement('div');
-  div.className = 'chat-msg ' + (isOutgoing ? 'outgoing' : 'incoming');
+  if (lastMessageDate !== dateStr) {
+    var separator = document.createElement('div');
+    separator.className = 'msg-date-separator';
+    separator.textContent = dateStr;
+    container.appendChild(separator);
+    lastMessageDate = dateStr;
+  }
 
-  var metaClass = isOutgoing ? 'chat-msg-outgoing-meta' : '';
-  var timeElement = '<span class="chat-msg-time">' + escapeHtml(time) + '</span>';
-  var typeElement = typeLabel ? '<span class="chat-msg-type">' + escapeHtml(typeLabel) + '</span>' : '';
+  var statusClass = isOptimistic ? 'sending' : (msg.ack === 2 ? 'delivered' : (msg.ack === 3 ? 'read' : 'sent'));
+  var statusIcon = isOutgoing ? (STATUS_ICONS[statusClass] || '✓') : '';
+  var statusColor = (msg.ack === 3) ? 'color: #1f97ff' : '';
 
-  div.innerHTML = '<div style="word-break:break-word;white-space:pre-wrap">' + escapeHtml(text) + '</div>' +
-    '<div class="' + metaClass + '">' +
-    typeElement +
-    timeElement +
+  var msgDiv = document.createElement('div');
+  msgDiv.className = 'chat-msg ' + (isOutgoing ? 'outgoing' : 'incoming');
+  msgDiv.id = 'msg-' + msgId;
+  msgDiv.innerHTML = 
+    '<div class="chat-msg-content">' + escapeHtml(text) + '</div>' +
+    '<div class="chat-msg-outgoing-meta">' +
+      '<span class="chat-msg-time">' + time + '</span>' +
+      (isOutgoing ? '<span class="chat-msg-status" style="' + statusColor + '">' + statusIcon + '</span>' : '') +
+    '</div>' +
+    '<div class="msg-actions">' +
+      '<button class="msg-action-btn" title="Hapus" onclick="deleteSingleMessage(\'' + msgId + '\')" style="color:var(--danger)">🗑</button>' +
     '</div>';
 
-  container.appendChild(div);
+  container.appendChild(msgDiv);
+  setTimeout(() => { container.scrollTop = container.scrollHeight; }, 50);
+}
 
-  // Auto-scroll ke bawah dengan debounce
-  var currentScroll = container.scrollTop;
-  var maxScroll = container.scrollHeight - container.clientHeight;
-  // Scroll jika sudah near bottom atau jika message outgoing
-  if (currentScroll >= maxScroll - 50 || isOutgoing) {
-    setTimeout(function() {
-      container.scrollTop = container.scrollHeight;
-    }, 0);
+function deleteSingleMessage(msgId) {
+  if (confirm('Hapus pesan ini?')) {
+    var el = document.getElementById('msg-' + msgId);
+    if (el) {
+      el.style.opacity = '0';
+      setTimeout(() => el.remove(), 200);
+    }
   }
 }
 
-function sendChatMessage() {
+async function sendChatMessage() {
   var phone = chatSelectedPhone || document.getElementById('chatSession').value;
   var jid = chatSelectedJid;
   var input = document.getElementById('chatInput');
@@ -3327,35 +3459,40 @@ function sendChatMessage() {
 
   if (text.length > 65536) return toast('error', 'Pesan terlalu panjang (max 65536 karakter)');
 
-  // Disable input untuk prevent double-send
+  // Optimistic UI update (append immediately with sending status)
+  var optimisticId = 'opt-' + Date.now();
+  appendChatMessage({
+    fromMe: true,
+    text: text,
+    msgType: 'text',
+    id: optimisticId,
+    timestamp: Math.floor(Date.now() / 1000),
+    ack: 1,  // 1 = sending status
+    phone: phone,
+    jid: jid,
+  }, true);
+
   input.disabled = true;
   if (btn) btn.disabled = true;
+  input.value = '';
 
-  apiFetch('/api/send', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ phone: phone, to: jid, type: 'text', message: text })
-  })
-  .then(function(r) {
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    return r.json();
-  })
-  .then(function(data) {
+  try {
+    var r = await apiFetch('/api/send', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: phone, to: jid, type: 'text', message: text })
+    });
+    var data = await r.json();
     if (data.success) {
-      // Clear input
-      input.value = '';
-      // Append optimistically
-      appendChatMessage({
-        fromMe: true,
-        text: text,
-        msgType: 'text',
-        id: data.id,
-        timestamp: Math.floor(Date.now() / 1000),
-        phone: phone,
-        jid: jid,
-      });
-      // Refresh sidebar for updated timestamp
-      setTimeout(function() {
+      // Update optimistic message dengan real ID & status
+      var optimisticEl = document.getElementById('msg-' + optimisticId);
+      if (optimisticEl) {
+        optimisticEl.id = 'msg-' + (data.id || optimisticId);
+        var statusEl = optimisticEl.querySelector('.chat-msg-status');
+        if (statusEl) statusEl.textContent = '✓';  // Update to sent
+      }
+      // Refresh conversation list
+      setTimeout(() => {
         if (chatSelectedPhone === phone) {
           loadConversations();
         }
@@ -3367,19 +3504,48 @@ function sendChatMessage() {
       }
       toast('error', errorMsg);
     }
-  })
-  .catch(function(e) {
+  } catch(e) {
     toast('error', 'Error: ' + e.message);
-  })
-  .finally(function() {
+  } finally {
     input.disabled = false;
     if (btn) btn.disabled = false;
     input.focus();
-  });
+  }
 }
 
 // === INIT ===
 updateUserInfo();
+
+// === VERIFY CHAT IMPROVEMENTS LOADED ===
+window.addEventListener('DOMContentLoaded', function() {
+  if (window.ChatImprovements) {
+    console.log('✅ ChatImprovements library loaded:', Object.keys(window.ChatImprovements));
+  } else {
+    console.error('❌ ChatImprovements library NOT loaded - check /assets/chat-improvements.js');
+    // Wait a bit and check again
+    setTimeout(function() {
+      if (!window.ChatImprovements) {
+        console.error('⚠️  Still not loaded. Check network and file path.');
+      }
+    }, 1000);
+  }
+
+  // Verify CSS loaded
+  var styles = document.styleSheets;
+  var chatCssLoaded = false;
+  for (var i = 0; i < styles.length; i++) {
+    try {
+      if (styles[i].href && styles[i].href.includes('chat-wa-style')) {
+        chatCssLoaded = true;
+        console.log('✅ Chat CSS loaded');
+        break;
+      }
+    } catch(e) {}
+  }
+  if (!chatCssLoaded) {
+    console.warn('⚠️  Chat CSS might not be loaded');
+  }
+});
 
 // === CLEANUP ON UNLOAD ===
 window.addEventListener('beforeunload', function() {
@@ -3409,5 +3575,6 @@ document.addEventListener('keydown', function(e) {
   }
 });
 </script>
+<script src="/assets/chat-improvements.js"></script>
 </body>
 </html>
