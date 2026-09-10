@@ -3029,15 +3029,11 @@ function renderConversations() {
     var displayName = c.pushName && c.pushName.trim() ? c.pushName : phone;
     var contactLabel = displayName;
 
-    // ✅ Session status indicator
+    // ✅ Session status indicator (always connected if shown - filtered at dropdown level)
     var sessionStatus = '';
-    if (!isGroup) {
-      var session = sessionManager?.getSession ? sessionManager.getSession(chatSelectedPhone) : null;
-      if (!session || !session.connected) {
-        sessionStatus = ' <span style="color:var(--danger);font-size:0.65rem;font-weight:500">◯</span>';
-      } else {
-        sessionStatus = ' <span style="color:var(--accent);font-size:0.65rem;font-weight:500">●</span>';
-      }
+    if (!isGroup && chatSelectedPhone) {
+      // Session selected from dropdown means it's connected
+      sessionStatus = ' <span style="color:var(--accent);font-size:0.65rem;font-weight:500">●</span>';
     }
 
     // Format preview message
