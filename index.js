@@ -3,6 +3,12 @@ const {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
+  getContentType,
+  extractMessageContent,
+  isLidUser,
+  isPnUser,
+  isJidGroup,
+  jidNormalizedUser,
 } = require('baileys')
 const pino = require('pino')
 const express = require('express')
@@ -59,6 +65,7 @@ const PAIRING_REQUEST_TIMEOUT = 30000
 const MAX_LOG_ENTRIES = 500
 const MAX_MESSAGE_LENGTH = 65536
 const MAX_BODY_SIZE = '100kb'
+const CONTACTS_FILE = 'contacts.json'
 
 // ===== VALIDASI STARTUP =====
 if (REQUIRE_API_KEY && !API_KEY) {
@@ -222,6 +229,37 @@ function storeMessage(msg) {
   if (messageStore.length > MAX_STORED_MESSAGES) messageStore.shift()
 }
 
+// Update status pengiriman (ack) untuk pesan outgoing di message store.
+// Status Baileys: 0=error, 1=pending, 2=sent, 3=delivered, 4=read, 5=played.
+function storeMessageAck(phone, id, ack) {
+  if (!id) return null
+  for (let i = messageStore.length - 1; i >= 0; i--) {
+    const m = messageStore[i]
+    if (m.phone === phone && m.fromMe && m.id === id) {
+      m.ack = ack
+      return m
+    }
+  }
+  return null
+}
+
+// Simpan pesan outgoing. Jika sudah ada entry dengan id yang sama (mis. status ack
+// lebih dulu masuk via messages.update), jangan timpa status/ack yang lebih baru.
+function storeOutgoingMessage(msg) {
+  if (msg.id) {
+    for (const m of messageStore) {
+      if (m.phone === msg.phone && m.fromMe && m.id === msg.id) {
+        m.text = msg.text
+        m.msgType = msg.msgType
+        m.timestamp = msg.timestamp
+        return m
+      }
+    }
+  }
+  storeMessage(msg)
+  return msg
+}
+
 function getConversations(phone) {
   const convs = new Map()
   for (const msg of messageStore) {
@@ -267,6 +305,75 @@ function sanitizeMessage(msg) {
   return msg
 }
 
+// ===== MESSAGE CONTENT HELPERS =====
+// Ekstrak teks/keterangan dari konten pesan apa pun (teks, media, quote, viewOnce, dsb).
+// `content` di sini adalah hasil extractMessageContent(msg.message) — sudah unwrap
+// ephemeral/viewOnce/documentWithCaption/buttons/template.
+function extractContentText(content) {
+  if (!content) return ''
+  if (typeof content === 'string') return content
+  if (typeof content.conversation === 'string') return content.conversation
+  if (content.extendedTextMessage?.text) return content.extendedTextMessage.text
+  for (const field of [
+    content.imageMessage?.caption,
+    content.videoMessage?.caption,
+    content.documentMessage?.caption,
+    content.documentWithCaptionMessage?.message?.documentMessage?.caption,
+    content.audioMessage?.text,
+  ]) {
+    if (typeof field === 'string' && field) return field
+  }
+  return ''
+}
+
+// ===== JID CANONICALIZATION =====
+// Akun dengan LID membuat pesan masuk memakai `<lid>@lid` sedangkan pesan keluar
+// memakai `<nomor>@s.whatsapp.net` — menghasilkan percakapan/kontak ganda.
+// Semua jid dikanonikalkan ke bentuk PN (@s.whatsapp.net) bila memungkinkan.
+async function resolveCanonicalJid(sock, jid, altJid) {
+  if (!jid || typeof jid !== 'string') return jid
+  // Grup: cukup normalisasi (buang device), domain tetap @g.us
+  if (isJidGroup(jid)) return jidNormalizedUser(jid)
+
+  const normalized = jidNormalizedUser(jid)
+  if (isPnUser(normalized)) return normalized
+
+  // jid berupa LID — pakai alt (PN) bila tersedia
+  if (altJid && typeof altJid === 'string') {
+    const normalizedAlt = jidNormalizedUser(altJid)
+    if (isPnUser(normalizedAlt)) return normalizedAlt
+  }
+
+  // Terakhir: resolve lewat LID→PN mapping milik Baileys
+  if (isLidUser(normalized)) {
+    try {
+      const pn = await sock?.signalRepository?.lidMapping?.getPNForLID(normalized)
+      if (pn) {
+        const normalizedPn = jidNormalizedUser(pn)
+        if (isPnUser(normalizedPn)) return normalizedPn
+      }
+    } catch (e) {
+      // biarkan pakai LID bila mapping gagal
+    }
+  }
+
+  return normalized
+}
+
+// Ambil nomor (digit) dari jid/nomor apa pun. Kembalikan '' bila bukan nomor valid.
+function phoneFromJid(value) {
+  if (!value) return ''
+  const user = String(value).split('@')[0].split(':')[0].replace(/[^\d]/g, '')
+  return /^\d{6,20}$/.test(user) ? user : ''
+}
+
+// Normalisasi timestamp Baileys ke detik (integer). Baileys bisa memberi number atau Date.
+function normalizeMessageTimestamp(ts) {
+  if (typeof ts === 'number') return Math.floor(ts)
+  if (ts instanceof Date) return Math.floor(ts.getTime() / 1000)
+  return Math.floor(Date.now() / 1000)
+}
+
 // ===== RECONNECT STATE TRACKER =====
 const reconnectState = new Map()
 
@@ -309,9 +416,9 @@ class SessionManager {
       syncFullHistory: false,
       generateHighQualityLinkPreview: false,
       emitOwnEvents: false,
-      shouldSyncHistoryMessage: () => false,
+      shouldSyncHistoryMessage: () => true,
       defaultQueryTimeoutMs: 30_000,
-      browser: ['HasAlertBot', 'Chrome', '1.0.0'],
+      browser: ['WaBaileys', 'Chrome', '1.0.0'],
     })
 
     const session = {
@@ -322,10 +429,59 @@ class SessionManager {
       pairingInfo: null,
       pairingLock: null,
       qrData: null,
+      contacts: this._loadContacts(phone, authDir),
     }
     this.sessions.set(phone, session)
 
+    // Simpan kontak ke disk (debounce) agar tahan restart
+    let contactsSaveTimer = null
+    const scheduleSaveContacts = () => {
+      if (contactsSaveTimer) clearTimeout(contactsSaveTimer)
+      contactsSaveTimer = setTimeout(() => this._saveContacts(phone), 1000)
+    }
+
     sock.ev.on('creds.update', saveCreds)
+
+    // Kontak: kumpulkan dari berbagai event Baileys
+    sock.ev.on('contacts.upsert', (contacts) => {
+      if (!Array.isArray(contacts)) return
+      for (const c of contacts) {
+        if (!c?.id) continue
+        const prev = session.contacts.get(c.id) || {}
+        session.contacts.set(c.id, { ...prev, ...c })
+      }
+      scheduleSaveContacts()
+    })
+    sock.ev.on('contacts.update', (updates) => {
+      if (!Array.isArray(updates)) return
+      for (const c of updates) {
+        if (!c?.id) continue
+        const prev = session.contacts.get(c.id) || {}
+        session.contacts.set(c.id, { ...prev, ...c })
+      }
+      scheduleSaveContacts()
+    })
+    sock.ev.on('messaging-history.set', ({ contacts, chats } = {}) => {
+      // Kontak dari history sync (RECENT/INITIAL_BOOTSTRAP/PUSH_NAME)
+      if (Array.isArray(contacts)) {
+        for (const c of contacts) {
+          if (!c?.id) continue
+          const prev = session.contacts.get(c.id) || {}
+          session.contacts.set(c.id, { ...prev, ...c })
+        }
+      }
+      // Nama chat (grup/1:1) bisa dijadikan nama kontak jika belum ada
+      if (Array.isArray(chats)) {
+        for (const chat of chats) {
+          if (!chat?.id || !chat.name || chat.id.includes('@g.us')) continue
+          const prev = session.contacts.get(chat.id) || {}
+          if (!prev.name && !prev.notify && !prev.pushName) {
+            session.contacts.set(chat.id, { ...prev, name: chat.name })
+          }
+        }
+      }
+      scheduleSaveContacts()
+    })
 
     // Webhook: pesan masuk
     sock.ev.on('messages.upsert', async ({ messages, type }) => {
@@ -333,20 +489,21 @@ class SessionManager {
       for (const msg of messages) {
         // Skip pesan dari bot sendiri
         if (msg.key?.fromMe) continue
-        const text = msg.message?.conversation
-          || msg.message?.extendedTextMessage?.text
-          || msg.message?.imageMessage?.caption
-          || ''
+        const content = msg.message ? extractMessageContent(msg.message) : null
+        const contentType = content ? getContentType(content) : null
+        const text = extractContentText(content)
+        // Kanonikalkan jid (LID → PN) agar percakapan tidak terpecah dua
+        const canonicalJid = await resolveCanonicalJid(sock, msg.key?.remoteJid, msg.key?.remoteJidAlt)
         const msgData = {
           phone,
-          jid: msg.key?.remoteJid,
-          from: msg.key?.remoteJid?.split('@')[0] || null,
-          isGroup: !!msg.key?.remoteJid?.endsWith('@g.us'),
+          jid: canonicalJid,
+          from: canonicalJid?.split('@')[0] || null,
+          isGroup: !!canonicalJid?.endsWith('@g.us'),
           fromMe: msg.key?.fromMe || false,
           text,
-          msgType: msg.message ? Object.keys(msg.message)[0] : null,
+          msgType: contentType || (msg.message ? Object.keys(msg.message)[0] : null),
           id: msg.key?.id,
-          timestamp: msg.messageTimestamp || Math.floor(Date.now() / 1000),
+          timestamp: normalizeMessageTimestamp(msg.messageTimestamp),
           pushName: msg.pushName || '',
         }
         // Simpan ke message store untuk web chat
@@ -358,21 +515,36 @@ class SessionManager {
     })
 
     // Webhook: status pengiriman pesan (sent/delivered/read/error)
-    sock.ev.on('messages.update', (updates) => {
+    sock.ev.on('messages.update', async (updates) => {
       if (!updates || updates.length === 0) return
       const statusNames = ['error', 'pending', 'sent', 'delivered', 'read', 'played']
       for (const update of updates) {
         if (!update.key) continue
         const status = update.update?.status
         if (typeof status !== 'number') continue
-        sendWebhook('message.status', {
+        const canonicalJid = await resolveCanonicalJid(sock, update.key.remoteJid, update.key.remoteJidAlt)
+        const payload = {
           phone,
-          jid: update.key.remoteJid,
+          jid: canonicalJid,
           fromMe: update.key.fromMe || false,
           id: update.key.id,
           status,
           statusName: statusNames[status] || 'unknown',
-        })
+        }
+        sendWebhook('message.status', payload)
+        // Update status pengiriman untuk pesan outgoing di web chat
+        if (payload.fromMe) {
+          storeMessageAck(phone, payload.id, status)
+          emitChatEvent({
+            kind: 'status',
+            phone,
+            jid: payload.jid,
+            id: payload.id,
+            ack: status,
+            statusName: payload.statusName,
+            fromMe: true,
+          })
+        }
       }
     })
 
@@ -470,6 +642,30 @@ class SessionManager {
     }
   }
 
+  _loadContacts(phone, authDir) {
+    try {
+      const file = path.join(authDir, CONTACTS_FILE)
+      if (fs.existsSync(file)) {
+        const data = JSON.parse(fs.readFileSync(file, 'utf8'))
+        return new Map(Object.entries(data || {}))
+      }
+    } catch (e) {
+      emitLog('warn', `[${phone}] Gagal load contacts: ${e.message}`)
+    }
+    return new Map()
+  }
+
+  _saveContacts(phone) {
+    const session = this.sessions.get(phone)
+    if (!session?.contacts) return
+    try {
+      const file = path.join(AUTH_BASE, phone, CONTACTS_FILE)
+      fs.writeFileSync(file, JSON.stringify(Object.fromEntries(session.contacts)))
+    } catch (e) {
+      emitLog('warn', `[${phone}] Gagal simpan contacts: ${e.message}`)
+    }
+  }
+
   _safeEndSocket(session) {
     try {
       if (session.sock) {
@@ -514,7 +710,7 @@ class SessionManager {
     }
 
     await this.startSession(phone)
-    const session = this.sessions.get(phone)
+    let session = this.sessions.get(phone)
     if (!session) {
       throw new Error('Gagal membuat session')
     }
@@ -896,7 +1092,12 @@ app.get('/api/me', requireAuth, (req, res) => {
 })
 
 // ── UPDATE DISPLAY NAME ──
-app.put('/api/me', (req, res) => {
+app.put('/api/me', requireAuth, (req, res) => {
+  // Display name hanya disimpan per session dashboard, jadi wajib auth via session token
+  if (req.authType !== 'session') {
+    return res.status(400).json({ error: 'Ubah nama tampilan hanya berlaku untuk session dashboard (login), bukan API key.' })
+  }
+
   const auth = req.headers.authorization || ''
   const credentials = auth.replace(/^Bearer\s+/i, '')
 
@@ -1161,7 +1362,9 @@ app.post('/api/send', requireAuth, rateLimit(30, 60000), async (req, res) => {
   if (!session) return res.status(404).json({ error: 'Session tidak ditemukan' })
   if (!session.connected) return res.status(503).json({ error: 'Session belum terhubung' })
 
-  const cleanTo = to.includes('@') ? to : `${sanitizePhone(to)}@s.whatsapp.net`
+  const rawTo = to.includes('@') ? to : `${sanitizePhone(to)}@s.whatsapp.net`
+  // Kanonikalkan tujuan (LID → PN) agar pesan & status tersimpan di percakapan yang sama
+  const cleanTo = await resolveCanonicalJid(session.sock, rawTo)
   const content = buildMessageContent(req)
   if (!content) return res.status(400).json({ error: 'Konten pesan tidak valid. Untuk image/document, kirim data/base64 atau URL.' })
 
@@ -1169,7 +1372,7 @@ app.post('/api/send', requireAuth, rateLimit(30, 60000), async (req, res) => {
     const sent = await sendWithErrorCheck(session.sock, cleanTo, content, cleanPhone)
     emitLog('info', `[${phone}] Pesan terkirim ke ${cleanTo}`)
     // Simpan ke message store untuk web chat
-    storeMessage({
+    storeOutgoingMessage({
       phone: cleanPhone,
       jid: cleanTo,
       fromMe: true,
@@ -1178,6 +1381,7 @@ app.post('/api/send', requireAuth, rateLimit(30, 60000), async (req, res) => {
       id: sent?.key?.id || null,
       timestamp: Math.floor(Date.now() / 1000),
       pushName: '',
+      ack: 2,
     })
     res.json({ success: true, id: sent?.key?.id })
   } catch (err) {
@@ -1209,7 +1413,7 @@ app.post('/api/send-group', requireAuth, rateLimit(30, 60000), async (req, res) 
   if (!session) return res.status(404).json({ error: 'Session tidak ditemukan' })
   if (!session.connected) return res.status(503).json({ error: 'Session belum terhubung' })
 
-  const jid = groupJid.includes('@') ? groupJid : `${groupJid}@g.us`
+  const jid = jidNormalizedUser(groupJid.includes('@') ? groupJid : `${groupJid}@g.us`)
   const content = buildMessageContent(req)
   if (!content) return res.status(400).json({ error: 'Konten pesan tidak valid.' })
 
@@ -1217,7 +1421,7 @@ app.post('/api/send-group', requireAuth, rateLimit(30, 60000), async (req, res) 
     const sent = await sendWithErrorCheck(session.sock, jid, content, cleanPhone)
     emitLog('info', `[${phone}] Pesan grup terkirim ke ${jid}`)
     // Simpan ke message store untuk web chat
-    storeMessage({
+    storeOutgoingMessage({
       phone: cleanPhone,
       jid: jid,
       fromMe: true,
@@ -1226,6 +1430,7 @@ app.post('/api/send-group', requireAuth, rateLimit(30, 60000), async (req, res) 
       id: sent?.key?.id || null,
       timestamp: Math.floor(Date.now() / 1000),
       pushName: '',
+      ack: 2,
     })
     res.json({ success: true, id: sent?.key?.id })
   } catch (err) {
@@ -1387,7 +1592,13 @@ app.post('/api/webhook-test', requireAuth, async (req, res) => {
 
 // ── Webhook Delivery Log ──
 app.get('/api/webhook-log', requireAuth, (req, res) => {
-  res.json({ log: webhookLogStore.slice(-100).reverse() })
+  // Bawakan index asli di store agar retry (POST /api/webhook-retry) memakai index yang sama
+  const start = Math.max(0, webhookLogStore.length - 100)
+  const log = []
+  for (let i = webhookLogStore.length - 1; i >= start; i--) {
+    log.push({ ...webhookLogStore[i], index: i })
+  }
+  res.json({ log })
 })
 
 // ── Webhook Events List ──
@@ -1419,7 +1630,7 @@ app.post('/api/webhook-config/reset', requireAuth, (req, res) => {
 // ── Webhook Retry ──
 app.post('/api/webhook-retry', requireAuth, async (req, res) => {
   const { index } = req.body
-  if (typeof index !== 'number' || index < 0 || index >= webhookLogStore.length) {
+  if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= webhookLogStore.length) {
     return res.status(400).json({ error: 'Index tidak valid' })
   }
   const entry = webhookLogStore[index]
@@ -1479,7 +1690,7 @@ app.get('/api/chat/conversations/:phone', requireAuth, (req, res) => {
 })
 
 // ── Chat: Daftar kontak tersedia (dari session) ──
-app.get('/api/contacts/:phone', requireAuth, (req, res) => {
+app.get('/api/contacts/:phone', requireAuth, async (req, res) => {
   const phone = sanitizePhone(req.params.phone)
   if (!phone) return res.status(400).json({ error: 'Nomor session diperlukan' })
 
@@ -1488,20 +1699,63 @@ app.get('/api/contacts/:phone', requireAuth, (req, res) => {
   if (!session.connected) return res.status(503).json({ error: 'Session belum terhubung' })
 
   try {
-    // Get contacts dari socket (Baileys store)
-    const contacts = session.sock.store?.contacts || {}
-    const contactList = Object.entries(contacts)
-      .filter(([jid]) => !jid.includes('@g.us')) // Filter individual contacts only (not groups)
-      .map(([jid, contact]) => ({
-        jid,
-        phone: jid.split('@')[0],
-        name: contact?.name || contact?.notify || jid.split('@')[0],
-        pushName: contact?.pushName || '',
-        shortName: contact?.shortName || '',
-        isBusiness: contact?.isBusiness || false,
-        isMyContact: contact?.isMyContact || false,
-      }))
-      .sort((a, b) => (a.name || '').localeCompare(b.name || '')) // Sort alphabetically
+    // Kontak dikumpulkan dari event Baileys (contacts.upsert/update, messaging-history.set).
+    // Baileys v7 tidak menyediakan sock.store, jadi dikelola sendiri per session.
+    const contactMap = session.contacts || new Map()
+    // Dedupe per nomor PN: satu kontak bisa tercatat dua kali (key LID dan key nomor)
+    const byPhone = new Map()
+
+    // Prioritas sumber nama: name (buku kontak) > notify > pushName > nomor
+    const pickName = (contact) => {
+      if (contact.name) return { name: contact.name, rank: 3 }
+      if (contact.notify) return { name: contact.notify, rank: 2 }
+      if (contact.pushName) return { name: contact.pushName, rank: 1 }
+      return { name: '', rank: 0 }
+    }
+
+    const mergeContact = (rawPhone, jid, contact) => {
+      if (!rawPhone) return
+      const existing = byPhone.get(rawPhone)
+      const picked = pickName(contact)
+      // Nama dengan peringkat lebih tinggi menang; peringkat sama -> yang sudah ada dipertahankan
+      const useNew = !existing || picked.rank > existing._nameRank
+      byPhone.set(rawPhone, {
+        jid: `${rawPhone}@s.whatsapp.net`,
+        phone: rawPhone,
+        name: (useNew ? picked.name : existing.name) || existing?.name || rawPhone,
+        pushName: contact.pushName || existing?.pushName || '',
+        shortName: contact.shortName || existing?.shortName || '',
+        isBusiness: contact.isBusiness || existing?.isBusiness || false,
+        isMyContact: contact.isMyContact || existing?.isMyContact || false,
+        _nameRank: useNew ? picked.rank : existing._nameRank,
+      })
+    }
+
+    for (const [jid, contact] of contactMap) {
+      if (isJidGroup(jid)) continue // hanya kontak individual
+      let rawPhone = phoneFromJid(contact.phoneNumber) || (isPnUser(jid) ? phoneFromJid(jid) : '')
+      if (!rawPhone && isLidUser(jid)) {
+        // Kontak hanya punya LID — resolve ke nomor lewat mapping Baileys
+        const canonical = await resolveCanonicalJid(session.sock, jid)
+        rawPhone = isPnUser(canonical) ? phoneFromJid(canonical) : ''
+      }
+      if (!rawPhone) continue
+      mergeContact(rawPhone, jid, contact)
+    }
+
+    // Fallback: jika belum ada data kontak, ambil nomor dari percakapan yang tersimpan
+    if (byPhone.size === 0) {
+      for (const conv of getConversations(phone)) {
+        if (isJidGroup(conv.jid)) continue
+        const rawPhone = phoneFromJid(conv.jid)
+        if (!rawPhone) continue
+        mergeContact(rawPhone, conv.jid, { notify: conv.pushName || '', pushName: conv.pushName || '' })
+      }
+    }
+
+    const contactList = Array.from(byPhone.values())
+      .map(({ _nameRank, ...c }) => c)
+      .sort((a, b) => (a.name || '').localeCompare(b.name || ''))
 
     res.json({
       success: true,
@@ -1558,7 +1812,9 @@ app.post('/api/chat/new', requireAuth, rateLimit(10, 60000), async (req, res) =>
     if (!result || !result.exists) {
       return res.status(404).json({ error: 'Nomor tidak terdaftar di WhatsApp', exists: false })
     }
-    res.json({ success: true, jid: result.jid, exists: true })
+    // Selalu kembalikan jid PN agar konsisten dengan percakapan yang tersimpan
+    const canonicalJid = await resolveCanonicalJid(session.sock, result.jid || targetJid)
+    res.json({ success: true, jid: canonicalJid, exists: true })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }

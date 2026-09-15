@@ -1854,7 +1854,7 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
 
       <div class="form-group">
         <label class="form-label">Nomor WhatsApp (format internasional, tanpa +)</label>
-        <input class="form-input" id="pairPhone" placeholder="6285772290256" autocomplete="off">
+        <input class="form-input" id="pairPhone" placeholder="62123456789" autocomplete="off">
       </div>
 
       <!-- QR Method Display -->
@@ -1984,6 +1984,7 @@ tbody tr:hover { background: rgba(0,168,132,0.02); }
   </div>
 </div>
 
+<script src="/assets/chat-improvements.js"></script>
 <script>
 // === SVG Icons untuk toast ===
 const ICONS = {
@@ -2924,7 +2925,8 @@ function refreshWebhookLog() {
         var statusClass = entry.result === 'success' ? 'success' : 'error';
         var statusText = entry.result === 'success' ? '✓ ' + entry.statusCode : '✗ Gagal';
         var errorHtml = entry.error ? '<span class="whl-error">' + escapeHtml(entry.error) + '</span>' : '';
-        var retryBtn = entry.result !== 'success' ? '<button class="btn btn-ghost btn-sm" onclick="retryWebhook(' + idx + ')" style="padding:2px 8px;font-size:0.65rem" title="Kirim ulang">⟳</button>' : '';
+        var retryIndex = (entry.index !== undefined && entry.index !== null) ? entry.index : idx;
+        var retryBtn = entry.result !== 'success' ? '<button class="btn btn-ghost btn-sm" onclick="retryWebhook(' + retryIndex + ')" style="padding:2px 8px;font-size:0.65rem" title="Kirim ulang">⟳</button>' : '';
         var payloadPreview = '<span style="font-size:0.65rem;color:var(--text-muted);font-family:\'JetBrains Mono\',monospace">' + escapeHtml(entry.event) + ' → ' + escapeHtml(entry.url || '-') + '</span>';
         return '<div class="webhook-log-entry">' +
           '<span class="whl-time">' + date + ' ' + time + '</span>' +
@@ -3047,6 +3049,14 @@ function loadConversations() {
       var data = JSON.parse(e.data);
       // Only process messages from current selected phone
       if (data.phone === chatSelectedPhone) {
+        // Update status pengiriman (ack) — bukan pesan baru
+        if (data.kind === 'status') {
+          if (data.jid === chatSelectedJid) {
+            chatUpdateStatus(data.id, data.ack);
+          }
+          return;
+        }
+
         // Track incoming message untuk avoid duplikasi
         var msgKey = data.jid + '|' + data.id;
         if (chatPendingMessages[msgKey]) return; // Skip duplicate
@@ -3054,7 +3064,7 @@ function loadConversations() {
 
         if (data.jid === chatSelectedJid) {
           // Message ke current conversation
-          appendChatMessage(data);
+          chatAppendMessage(data);
         } else {
           // Message ke conversation lain — update unread
           if (!chatUnreadCount[data.jid]) chatUnreadCount[data.jid] = 0;
@@ -3096,6 +3106,23 @@ function loadConversations() {
     .finally(function() {
       chatLoadingConversations = false;
     });
+}
+
+// Refresh daftar percakapan TANPA mereset percakapan yang sedang dibuka.
+// loadConversations() sengaja mereset chatSelectedJid + isi #chatMessages (dipakai
+// saat ganti session), jadi tidak boleh dipanggil setelah kirim pesan.
+function refreshConversationList() {
+  if (!chatSelectedPhone) return;
+  apiFetch('/api/chat/conversations/' + encodeURIComponent(chatSelectedPhone))
+    .then(function(r) {
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    })
+    .then(function(data) {
+      chatAllConversations = data.conversations || [];
+      renderConversations();
+    })
+    .catch(function() { /* diamkan: hanya refresh sidebar */ });
 }
 
 function renderConversations() {
@@ -3353,7 +3380,7 @@ function selectConversation(jid) {
         return;
       }
       container.innerHTML = '';
-      msgs.forEach(appendChatMessage);
+      msgs.forEach(function(m) { chatAppendMessage(m); });
       // Scroll ke bawah dengan delay untuk ensure render
       setTimeout(function() {
         container.scrollTop = container.scrollHeight;
@@ -3370,75 +3397,18 @@ function selectConversation(jid) {
   document.getElementById('chatSearch').value = '';
 }
 
-// === WHATSAPP-LIKE CHAT ENHANCEMENTS ===
-var lastMessageDate = null;
-var STATUS_ICONS = { sending: '⏱', sent: '✓', delivered: '✓✓', read: '✓✓' };
-
-function formatMessageTime(timestamp) {
-  var date = new Date(timestamp * 1000 || timestamp);
-  return date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-}
-
-function formatMessageDate(timestamp) {
-  var date = new Date(timestamp * 1000 || timestamp);
-  var today = new Date();
-  var yesterday = new Date(today);
-  yesterday.setDate(yesterday.getDate() - 1);
-  if (date.toDateString() === today.toDateString()) return 'Hari ini';
-  if (date.toDateString() === yesterday.toDateString()) return 'Kemarin';
-  return date.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
-}
-
-function appendChatMessage(msg, isOptimistic) {
-  var container = document.getElementById('chatMessages');
-  if (!container) return;
-
-  var empty = container.querySelector('.chat-empty-state');
-  if (empty) container.innerHTML = '';
-
-  var isOutgoing = msg.fromMe;
-  var timestamp = msg.timestamp ? msg.timestamp * 1000 : Date.now();
-  var time = formatMessageTime(timestamp);
-  var dateStr = formatMessageDate(timestamp);
-  var text = msg.text || '';
-  var msgId = msg.id || Math.random().toString(36);
-
-  if (lastMessageDate !== dateStr) {
-    var separator = document.createElement('div');
-    separator.className = 'msg-date-separator';
-    separator.textContent = dateStr;
-    container.appendChild(separator);
-    lastMessageDate = dateStr;
+// === WHATSAPP-LIKE CHAT ===
+// Logika render pesan (bubble, status ack, date separator, typing, delete) ada di
+// /assets/chat-improvements.js dan dipakai lewat window.ChatImprovements.
+function chatAppendMessage(msg, isOptimistic) {
+  if (window.ChatImprovements && window.ChatImprovements.appendMessage) {
+    window.ChatImprovements.appendMessage(msg, isOptimistic);
   }
-
-  var statusClass = isOptimistic ? 'sending' : (msg.ack === 2 ? 'delivered' : (msg.ack === 3 ? 'read' : 'sent'));
-  var statusIcon = isOutgoing ? (STATUS_ICONS[statusClass] || '✓') : '';
-  var statusColor = (msg.ack === 3) ? 'color: #1f97ff' : '';
-
-  var msgDiv = document.createElement('div');
-  msgDiv.className = 'chat-msg ' + (isOutgoing ? 'outgoing' : 'incoming');
-  msgDiv.id = 'msg-' + msgId;
-  msgDiv.innerHTML = 
-    '<div class="chat-msg-content">' + escapeHtml(text) + '</div>' +
-    '<div class="chat-msg-outgoing-meta">' +
-      '<span class="chat-msg-time">' + time + '</span>' +
-      (isOutgoing ? '<span class="chat-msg-status" style="' + statusColor + '">' + statusIcon + '</span>' : '') +
-    '</div>' +
-    '<div class="msg-actions">' +
-      '<button class="msg-action-btn" title="Hapus" onclick="deleteSingleMessage(\'' + msgId + '\')" style="color:var(--danger)">🗑</button>' +
-    '</div>';
-
-  container.appendChild(msgDiv);
-  setTimeout(() => { container.scrollTop = container.scrollHeight; }, 50);
 }
 
-function deleteSingleMessage(msgId) {
-  if (confirm('Hapus pesan ini?')) {
-    var el = document.getElementById('msg-' + msgId);
-    if (el) {
-      el.style.opacity = '0';
-      setTimeout(() => el.remove(), 200);
-    }
+function chatUpdateStatus(msgId, ack) {
+  if (window.ChatImprovements && window.ChatImprovements.updateMessageStatus) {
+    window.ChatImprovements.updateMessageStatus(msgId, ack);
   }
 }
 
@@ -3461,13 +3431,13 @@ async function sendChatMessage() {
 
   // Optimistic UI update (append immediately with sending status)
   var optimisticId = 'opt-' + Date.now();
-  appendChatMessage({
+  chatAppendMessage({
     fromMe: true,
     text: text,
     msgType: 'text',
     id: optimisticId,
     timestamp: Math.floor(Date.now() / 1000),
-    ack: 1,  // 1 = sending status
+    ack: 1,  // 1 = pending/sending (Baileys)
     phone: phone,
     jid: jid,
   }, true);
@@ -3484,17 +3454,16 @@ async function sendChatMessage() {
     });
     var data = await r.json();
     if (data.success) {
-      // Update optimistic message dengan real ID & status
+      // Update optimistic message dengan real ID & status sent (ack=2)
       var optimisticEl = document.getElementById('msg-' + optimisticId);
       if (optimisticEl) {
         optimisticEl.id = 'msg-' + (data.id || optimisticId);
-        var statusEl = optimisticEl.querySelector('.chat-msg-status');
-        if (statusEl) statusEl.textContent = '✓';  // Update to sent
+        chatUpdateStatus(data.id || optimisticId, 2);
       }
-      // Refresh conversation list
+      // Refresh sidebar saja — jangan reset percakapan yang sedang dibuka
       setTimeout(() => {
         if (chatSelectedPhone === phone) {
-          loadConversations();
+          refreshConversationList();
         }
       }, 100);
     } else {
@@ -3520,6 +3489,9 @@ updateUserInfo();
 window.addEventListener('DOMContentLoaded', function() {
   if (window.ChatImprovements) {
     console.log('✅ ChatImprovements library loaded:', Object.keys(window.ChatImprovements));
+    if (!window.ChatImprovements.updateMessageStatus) {
+      console.warn('⚠️  ChatImprovements.updateMessageStatus missing — update library cache (hard reload)');
+    }
   } else {
     console.error('❌ ChatImprovements library NOT loaded - check /assets/chat-improvements.js');
     // Wait a bit and check again
@@ -3575,6 +3547,5 @@ document.addEventListener('keydown', function(e) {
   }
 });
 </script>
-<script src="/assets/chat-improvements.js"></script>
 </body>
 </html>
