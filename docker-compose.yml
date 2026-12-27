@@ -6,8 +6,12 @@ services:
     ports:
       - "3333:3000"
     volumes:
-      # Use absolute path untuk consistency (relative paths fail saat run dari directory lain)
-      - /var/www/html/waBaileys/auth_info:/app/auth_info
+      - ./auth_info:/app/auth_info
+      # Hot-reload file yang sering diedit tanpa perlu rebuild image
+      - ./dashboard.html:/app/dashboard.html
+      - ./login.html:/app/login.html
+      - ./assets:/app/assets
+      - ./index.js:/app/index.js
     env_file:
       - .env
     environment:
@@ -15,6 +19,13 @@ services:
       - TZ=Asia/Jakarta
       - PORT=3000
       - LOG_LEVEL=info
+
+# --- HARD Resource Limit (Production) ---
+    mem_limit: 0.5g
+    cpus: 1.0
+    pids_limit: 512
+
+
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/health"]
       interval: 30s

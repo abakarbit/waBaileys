@@ -4,3 +4,5 @@ store.json
 .env
 .git
 *.log
+test/
+docs/

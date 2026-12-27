@@ -23,13 +23,14 @@ function escapeHtml(text) {
 }
 
 // === MESSAGE FORMATTING ===
+// timestamp dalam milidetik
 function formatMessageTime(timestamp) {
-  var date = new Date(timestamp * 1000 || timestamp);
+  var date = new Date(timestamp);
   return date.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
 }
 
 function formatMessageDate(timestamp) {
-  var date = new Date(timestamp * 1000 || timestamp);
+  var date = new Date(timestamp);
   var today = new Date();
   var yesterday = new Date(today);
   yesterday.setDate(yesterday.getDate() - 1);
@@ -66,7 +67,7 @@ function ackStatusClass(ack) {
 }
 
 function statusColorForClass(statusClass) {
-  return (statusClass === 'read' || statusClass === 'played') ? 'color: #1f97ff' : 'color: inherit';
+  return (statusClass === 'read' || statusClass === 'played') ? '#1f97ff' : 'inherit';
 }
 
 // === APPEND MESSAGE WITH GROUPING ===
@@ -113,7 +114,7 @@ function appendChatMessage(msg, isOptimistic) {
     (isOutgoing ?
       '<div class="chat-msg-outgoing-meta">' +
         '<span class="chat-msg-time">' + time + '</span>' +
-        '<span class="chat-msg-status" style="' + statusColor + '">' + statusIcon + '</span>' +
+        '<span class="chat-msg-status" style="color: ' + statusColor + '">' + statusIcon + '</span>' +
       '</div>'
       : '<div class="chat-msg-outgoing-meta"><span class="chat-msg-time">' + time + '</span></div>'
     );
@@ -124,7 +125,11 @@ function appendChatMessage(msg, isOptimistic) {
   actions.innerHTML =
     '<button class="msg-action-btn" title="React" onclick="alert(\'Soon\')">😊</button>' +
     '<button class="msg-action-btn" title="Forward" onclick="alert(\'Soon\')">↗</button>' +
-    '<button class="msg-action-btn" title="Delete" onclick="deleteMessage(\'' + msgId + '\')" style="color:var(--danger)">🗑</button>';
+    '<button class="msg-action-btn" title="Delete" data-action="delete" style="color:var(--danger)">🗑</button>';
+  // msgId ditentukan pengirim pesan, jadi jangan pernah disisipkan ke HTML
+  actions.querySelector('[data-action="delete"]').addEventListener('click', function() {
+    deleteMessage(msgId);
+  });
 
   msgDiv.appendChild(actions);
   container.appendChild(msgDiv);
