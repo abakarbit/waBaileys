@@ -31,5 +31,6 @@ Halaman web untuk mengatur nomor, mencoba API, dan memantau gateway.
 | `assets/app.js` | Login, nomor, pairing, kirim, webhook, chat, log |
 | `assets/api-explorer.js` | Halaman API |
 | `assets/chat-improvements.js` | Gelembung chat dan `escapeHtml()` |
+| `assets/favicon.svg`, `assets/apple-touch-icon.png` | Ikon tab browser dan layar utama ponsel |
 
 Menambah endpoint di halaman API cukup menambah satu entri di `ENDPOINTS` pada `assets/api-explorer.js`: form, contoh kode, dan tabel error dibuat dari entri itu.

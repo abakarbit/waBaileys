@@ -715,7 +715,9 @@ function switchTab(tab) {
   currentTab = tab;
   if (location.hash.slice(1) !== tab) history.replaceState(null, '', '#' + tab);
   document.querySelectorAll('.nav-tab').forEach(function(t) {
-    t.classList.toggle('active', t.getAttribute('data-tab') === tab);
+    var active = t.getAttribute('data-tab') === tab;
+    t.classList.toggle('active', active);
+    if (active) document.title = t.querySelector('span').textContent + ' · waBaileys';
   });
   document.querySelectorAll('.tab-content').forEach(function(t) {
     t.classList.toggle('active', t.id === 'tab' + tab.charAt(0).toUpperCase() + tab.slice(1));
