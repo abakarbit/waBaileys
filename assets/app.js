@@ -391,7 +391,7 @@ function hideContactsModal() {
 
 function loadContacts() {
   var list = document.getElementById('contactsModalList');
-  list.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:20px;text-align:center">🔄 Loading kontak...</div>';
+  list.innerHTML = '<div style="color:var(--text-muted);font-size:0.85rem;padding:20px;text-align:center">Memuat kontak...</div>';
 
   apiFetch('/api/contacts/' + chatSelectedPhone)
     .then(function(r) {
@@ -406,7 +406,7 @@ function loadContacts() {
     })
     .catch(function(err) {
       console.error('Load contacts error:', err);
-      list.innerHTML = '<div style="color:var(--danger);font-size:0.85rem;padding:20px;text-align:center">❌ Gagal load kontak: ' + escapeHtml(err.message) + '</div>';
+      list.innerHTML = '<div style="color:var(--danger);font-size:0.85rem;padding:20px;text-align:center">Gagal memuat kontak: ' + escapeHtml(err.message) + '</div>';
     });
 }
 
@@ -1018,10 +1018,10 @@ function loadChatSessions() {
       }
     })
     .catch(function(err) {
-      console.error('❌ Load sessions failed:', err);
+      console.error('Gagal memuat nomor:', err);
       document.getElementById('chatSession').innerHTML = '<option value="">-- error loading sessions --</option>';
       document.getElementById('chatConvList').innerHTML = '<div class="chat-empty-state" style="padding:24px">' +
-        '<p style="font-size:0.78rem;color:var(--danger)">❌ Error: ' + escapeHtml(err.message) + '</p>' +
+        '<p style="font-size:0.78rem;color:var(--danger)">Gagal: ' + escapeHtml(err.message) + '</p>' +
         '<button class="btn btn-sm btn-primary" onclick="loadChatSessions()" style="margin-top:12px">Coba Lagi</button>' +
       '</div>';
     });
@@ -1105,11 +1105,11 @@ function loadConversations() {
       renderConversations();
     })
     .catch(function(err) {
-      console.error('❌ Load conversations failed:', err);
+      console.error('Gagal memuat percakapan:', err);
       var errMsg = err.message || 'Unknown error';
       var retryBtn = '<button class="btn btn-sm btn-primary" onclick="loadConversations()" style="margin-top:12px">Coba Lagi</button>';
       document.getElementById('chatConvList').innerHTML = '<div class="chat-empty-state" style="padding:24px">' +
-        '<p style="font-size:0.78rem;color:var(--danger)">❌ Gagal memuat percakapan</p>' +
+        '<p style="font-size:0.78rem;color:var(--danger)">Gagal memuat percakapan</p>' +
         '<p style="font-size:0.7rem;color:var(--text-muted);margin-top:8px">' + escapeHtml(errMsg) + '</p>' +
         retryBtn +
       '</div>';
@@ -1163,11 +1163,11 @@ function renderConversations() {
     var phone = jid.split('@')[0];
     var isGroup = jid.includes('@g.us');
 
-    // ✅ Display name or phone number (like WhatsApp)
+    // Nama tampilan, atau nomor bila tidak ada
     var displayName = c.pushName && c.pushName.trim() ? c.pushName : phone;
     var contactLabel = displayName;
 
-    // ✅ Session status indicator (always connected if shown - filtered at dropdown level)
+    // Penanda status: nomor yang tampil di sini selalu terhubung (disaring di dropdown)
     var sessionStatus = '';
     if (!isGroup && chatSelectedPhone) {
       // Session selected from dropdown means it's connected

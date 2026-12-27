@@ -9,18 +9,18 @@ const { app } = require('./src/app')
 
 async function restoreExistingSessions() {
   try {
-    emitLog('info', `🔍 Starting session restore from ${AUTH_BASE}...`)
+    emitLog('info', `Memulihkan session dari ${AUTH_BASE}`)
 
     if (!fs.existsSync(AUTH_BASE)) {
-      emitLog('info', `📁 No auth folder found at ${AUTH_BASE}`)
+      emitLog('info', `Folder auth ${AUTH_BASE} belum ada`)
       return
     }
 
     const dirs = fs.readdirSync(AUTH_BASE, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
-    emitLog('info', `📂 Found ${dirs.length} directories in auth folder: ${dirs.join(', ')}`)
+    emitLog('info', `${dirs.length} folder session: ${dirs.join(', ')}`)
 
     if (dirs.length === 0) {
-      emitLog('info', `Auth folder empty. No sessions to restore.`)
+      emitLog('info', 'Belum ada session untuk dipulihkan')
       return
     }
 
@@ -30,10 +30,10 @@ async function restoreExistingSessions() {
 
     for (const name of dirs) {
       const credsPath = path.join(AUTH_BASE, name, 'creds.json')
-      emitLog('debug', `Checking credentials for ${name} at ${credsPath}`)
+      emitLog('debug', `[${name}] Memeriksa ${credsPath}`)
 
       if (!fs.existsSync(credsPath)) {
-        emitLog('warn', `⏭️  No creds.json for ${name}, skipping`)
+        emitLog('warn', `[${name}] Tidak ada creds.json, dilewati`)
         skipped++
         continue
       }
@@ -41,29 +41,29 @@ async function restoreExistingSessions() {
       try {
         const credsContent = fs.readFileSync(credsPath, 'utf8')
         const creds = JSON.parse(credsContent)
-        emitLog('debug', `Creds loaded for ${name}: registered=${creds.registered}, paired=${isPaired(creds)}`)
+        emitLog('debug', `[${name}] registered=${creds.registered}, paired=${isPaired(creds)}`)
 
         if (isPaired(creds)) {
-          emitLog('info', `🚀 Starting session for ${name}...`)
+          emitLog('info', `[${name}] Memulai session`)
           await sessionManager.startSession(name)
           restored++
-          emitLog('info', `✅ Session restored: ${name}`)
+          emitLog('info', `[${name}] Session dipulihkan`)
         } else {
           invalid++
-          emitLog('warn', `⚠️  Session not registered: ${name} (needs re-pairing)`)
+          emitLog('warn', `[${name}] Belum ter-pair, perlu pairing ulang`)
         }
       } catch (e) {
         invalid++
-        emitLog('error', `❌ Error processing ${name}: ${e.message}`)
+        emitLog('error', `[${name}] Gagal dipulihkan: ${e.message}`)
       }
     }
 
-    emitLog('info', `📊 Session restore summary: ${restored} restored, ${invalid} invalid, ${skipped} skipped`)
+    emitLog('info', `Pemulihan selesai: ${restored} dipulihkan, ${invalid} tidak valid, ${skipped} dilewati`)
     if (restored === 0 && dirs.length > 0) {
-      emitLog('warn', `⚠️  No valid sessions restored. Check auth folder or re-pair.`)
+      emitLog('warn', 'Tidak ada session yang dipulihkan. Periksa folder auth atau pairing ulang')
     }
   } catch (e) {
-    emitLog('error', `Session restore failed: ${e.message}`)
+    emitLog('error', `Pemulihan session gagal: ${e.message}`)
   }
 }
 
@@ -82,7 +82,7 @@ app.listen(PORT, '0.0.0.0', async () => {
   const authExists = fs.existsSync(AUTH_BASE)
   emitLog('info', `Auth storage: ${AUTH_BASE} (${authExists ? 'ada' : 'tidak ada'})`)
   if (!authExists) {
-    emitLog('warn', `⚠️  Auth folder tidak ditemukan. Akan dibuat saat pairing pertama.`)
+    emitLog('warn', 'Folder auth tidak ditemukan. Akan dibuat saat pairing pertama')
   }
 
   // Restore session WhatsApp yang sudah pernah dipair
