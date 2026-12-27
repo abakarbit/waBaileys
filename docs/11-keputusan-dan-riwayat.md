@@ -19,6 +19,10 @@ Keputusan yang masih terbuka, riwayat versi, dan temuan dari analisa.
 
 ## Riwayat versi
 
+### 27 Desember 2026: struktur backend
+
+Tidak ada perubahan API. `index.js` dipecah ke `src/` (konfigurasi, log, session, webhook, auth) dan `src/routes/` (endpoint per modul). Stream log, pairing, dan chat memakai satu pembantu SSE. Container perlu dibuat ulang (`docker compose up -d`) karena ada mount baru `./src`.
+
 ### 27 Desember 2026: API gateway, dashboard baru, dan dokumentasi per modul
 
 **Perubahan yang bisa memengaruhi client lama**

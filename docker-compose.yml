@@ -12,6 +12,7 @@ services:
       - ./login.html:/app/login.html
       - ./assets:/app/assets
       - ./index.js:/app/index.js
+      - ./src:/app/src
     env_file:
       - .env
     environment:

@@ -6,7 +6,7 @@ Arsitektur, keputusan desain, dan konvensi yang berlaku untuk semua endpoint.
 
 ## Arsitektur
 
-Satu proses Node.js (`index.js`) memegang semua koneksi WhatsApp, melayani API, dan menyajikan dashboard. Tidak ada database.
+Satu proses Node.js memegang semua koneksi WhatsApp, melayani API, dan menyajikan dashboard. Tidak ada database. `index.js` hanya menjalankan server; kodenya ada di `src/`, dengan endpoint di `src/routes/` yang dikelompokkan sama seperti dokumen ini.
 
 | Data | Lokasi | Setelah restart |
 | --- | --- | --- |

@@ -18,7 +18,8 @@ Port host 3333 diteruskan ke 3000 di container. Session tersimpan di `./auth_inf
 | Yang diubah | Agar berlaku |
 | --- | --- |
 | `dashboard.html`, `login.html`, `assets/` | Muat ulang browser |
-| `index.js` | `docker compose restart wa-bot` |
+| `index.js`, `src/` | `docker compose restart wa-bot` |
+| `docker-compose.yml` | `docker compose up -d` (container dibuat ulang) |
 | `.env` | `docker compose up -d` (container dibuat ulang) |
 | `package.json` | `docker compose up -d --build` |
 
