@@ -67,8 +67,6 @@ if (REQUIRE_API_KEY && !API_KEY) {
   process.exit(1)
 }
 
-// Trust proxy akan dipasang ke app Express setelah app dibuat (line ~490)
-
 // ===== LOGGER =====
 // destination: 1 (fd stdout) — bukan '/dev/stdout', agar tetap jalan saat
 // stdout berupa pipe (docker tanpa -t, systemd, dsb). '/dev/stdout' gagal ENXIO di pipe.
@@ -554,14 +552,13 @@ function normalizeMessageTimestamp(ts) {
 const reconnectState = new Map()
 
 function getReconnectDelay(phone) {
-  const state = reconnectState.get(phone) || { attempts: 0, lastAttempt: 0 }
+  const state = reconnectState.get(phone) || { attempts: 0 }
   return Math.min(RECONNECT_BASE_DELAY * Math.pow(2, state.attempts), MAX_RECONNECT_DELAY)
 }
 
 function recordReconnectAttempt(phone) {
-  const state = reconnectState.get(phone) || { attempts: 0, lastAttempt: 0 }
+  const state = reconnectState.get(phone) || { attempts: 0 }
   state.attempts += 1
-  state.lastAttempt = Date.now()
   reconnectState.set(phone, state)
 }
 
@@ -1103,7 +1100,7 @@ function emitPairingEvent(phone, info) {
   const data = JSON.stringify(enriched)
   for (const res of pairingClients) {
     try {
-      res.write(`data: ${JSON.stringify(enriched)}\n\n`)
+      res.write(`data: ${data}\n\n`)
     } catch (e) {
       removePairingClient(res)
     }
@@ -1130,13 +1127,7 @@ function emitChatEvent(msgData) {
 // ===== EXPRESS APP =====
 const app = express()
 
-// Serve static files secara eksplisit untuk folder /assets
-app.use('/assets', express.static(path.join(__dirname, 'assets'), {
-  setHeaders: (res, filepath) => {
-    if (filepath.endsWith('.css')) res.setHeader('Content-Type', 'text/css')
-    else if (filepath.endsWith('.js')) res.setHeader('Content-Type', 'application/javascript')
-  }
-}))
+app.use('/assets', express.static(path.join(__dirname, 'assets')))
 
 // Trust proxy — agar req.ip akurat di belakang reverse proxy
 if (TRUST_PROXY) {
@@ -1148,7 +1139,6 @@ if (TRUST_PROXY) {
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('X-Frame-Options', 'DENY')
-  res.setHeader('X-XSS-Protection', '1; mode=block')
   res.setHeader('Referrer-Policy', 'same-origin')
   res.setHeader('X-DNS-Prefetch-Control', 'off')
   if (req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https') {
@@ -1191,7 +1181,7 @@ app.use((req, res, next) => {
   next()
 })
 
-// ===== SESSION MANAGER (dashboard login sessions) =====
+// ===== LOGIN DASHBOARD =====
 const dashboardSessions = new Map() // token -> { username, displayName, createdAt }
 
 const SESSION_TTL = 24 * 60 * 60 * 1000 // 24 jam
@@ -1241,11 +1231,6 @@ function safeEqual(a, b) {
 // Support: Authorization: Bearer *** atau X-API-Key: ***
 // Untuk session dashboard: Authorization: Bearer ***
 function requireAuth(req, res, next) {
-  // Allow public assets without auth
-  if (req.path.startsWith('/assets/')) {
-    return next()
-  }
-
   const auth = req.headers.authorization || ''
   const apiKeyHeader = req.headers['x-api-key'] || ''
   const queryKey = req.query.token || ''
@@ -2190,7 +2175,7 @@ app.listen(PORT, '0.0.0.0', async () => {
 // ===== GRACEFUL SHUTDOWN =====
 async function shutdown(signal) {
   emitLog('info', `${signal} diterima, menghentikan semua session...`)
-  for (const [phone, session] of sessionManager.sessions) {
+  for (const session of sessionManager.sessions.values()) {
     session._removed = true
     try {
       session.sock.end(new Error('Server shutdown'))

@@ -9,14 +9,14 @@
   },
   "keywords": [
     "whatsapp",
-    "alert",
-    "bot"
+    "gateway",
+    "webhook",
+    "baileys"
   ],
   "author": "",
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
-    "@hapi/boom": "^10.0.1",
     "baileys": "^7.0.0-rc13",
     "express": "^5.2.1",
     "pino": "^10.3.1",

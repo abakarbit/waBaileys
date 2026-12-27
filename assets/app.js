@@ -1408,7 +1408,7 @@ function selectConversation(jid) {
 }
 
 // === WHATSAPP-LIKE CHAT ===
-// Logika render pesan (bubble, status ack, date separator, typing, delete) ada di
+// Logika render pesan (gelembung, status ack, pemisah tanggal) ada di
 // /assets/chat-improvements.js dan dipakai lewat window.ChatImprovements.
 function chatAppendMessage(msg, isOptimistic) {
   if (window.ChatImprovements && window.ChatImprovements.appendMessage) {
